@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 
 log = logging.getLogger("aw_apps.code_agent_clis.sessions")
@@ -154,6 +155,10 @@ def _claude_sessions() -> list[dict]:
     base = os.path.join(os.path.expanduser("~"), ".claude", "projects")
     out = []
     for path in glob.glob(os.path.join(base, "**", "*.jsonl"), recursive=True):
+        # <session>/subagents/agent-*.jsonl are a parent run's sub-agent
+        # transcripts, not resumable conversations.
+        if f"{os.sep}subagents{os.sep}" in path:
+            continue
         try:
             st = os.stat(path)
         except OSError:
@@ -167,22 +172,6 @@ def _claude_sessions() -> list[dict]:
             "path": path,
         })
     return out
-
-
-# {path: (mtime, name)} — repeated flyout hovers re-fetch the same page
-# over and over with no WS push to invalidate on; this spares re-reading a
-# transcript whose mtime hasn't moved since the last resolution. In-process
-# only: no persistence, no invalidation beyond the mtime mismatch check.
-_name_cache: dict[str, tuple[float, str | None]] = {}
-
-
-def _resolve_name_cached(path: str, mtime: float) -> str | None:
-    cached = _name_cache.get(path)
-    if cached is not None and cached[0] == mtime:
-        return cached[1]
-    name = _first_user_message(path)
-    _name_cache[path] = (mtime, name)
-    return name
 
 
 def _first_user_message(jsonl_path: str, max_len: int = 60) -> str | None:
@@ -215,6 +204,147 @@ def _first_user_message(jsonl_path: str, max_len: int = 60) -> str | None:
         return None
     except OSError:
         return None
+
+
+# --- origin classification -------------------------------------------------
+#
+# Every session gets ``origin``: ``interactive`` (a human started it in a
+# terminal: "Mine"), ``runner`` (dispatched by agents-platform-runners, which
+# includes human-triggered Telegram work), ``headless`` (non-interactive but
+# not a runner wrapper) or ``unknown``. Mine == interactive; Automated ==
+# runner + headless. Signals are what each CLI already writes on disk, so
+# history classifies without any launch-time stamp.
+INTERACTIVE = "interactive"
+RUNNER = "runner"
+HEADLESS = "headless"
+UNKNOWN = "unknown"
+AUTOMATED_ORIGINS = (RUNNER, HEADLESS)
+
+NAME_MAX = 60
+_USER_MARKER_TAIL_RE = re.compile(r"^\[USER\]$", re.MULTILINE)
+_ROLE_RE = re.compile(r"You are (?:a|an|the)\s+\*\*([^*\n]{1,40})\*\*")
+_SELECTOR_RE = re.compile(r"selector:\s*([\w.-]{1,40})")
+_SLASH_RE = re.compile(r"^/([\w:.-]{1,60})")
+_ENTRYPOINT_RE = re.compile(r'"entrypoint"\s*:\s*"([^"]*)"')
+
+
+def _display_name(raw: str | None, max_len: int = NAME_MAX) -> str | None:
+    """The one strip+truncate used for every CLI's session label, so a
+    runner wrapper never reaches the wire as a 16 KB title."""
+    if not raw:
+        return None
+    text = _strip_injected_tags(raw)
+    if not text:
+        return None
+    text = text.splitlines()[0].strip()
+    if not text:
+        return None
+    return text[:max_len] + ("…" if len(text) > max_len else "")
+
+
+def _is_wrapped(raw: str | None) -> bool:
+    """True for a dispatcher-launched prompt: the runner [SYSTEM] wrapper or
+    the Telegram slash-command preamble."""
+    if not raw:
+        return False
+    head = raw.lstrip()[:40]
+    return head.startswith("[SYSTEM]") or head.startswith("/aw-agent-")
+
+
+def _job_key(raw: str | None) -> str | None:
+    """Group key for an automated session, read off the dispatcher prompt:
+    slash command, else ``selector:<x>``, else the agent role, else the first
+    words of the task. Never None for a non-empty runner prompt."""
+    if not raw:
+        return None
+    head = raw.lstrip()
+    user = head
+    system = ""
+    if head.startswith("[SYSTEM]"):
+        markers = list(_USER_MARKER_TAIL_RE.finditer(head))
+        if markers:
+            system = head[:markers[-1].start()]
+            user = head[markers[-1].end():].lstrip("\n")
+        else:
+            system = head
+            user = ""
+    m = _SLASH_RE.match(user) or _SLASH_RE.match(head)
+    if m:
+        return m.group(1)[:60]
+    m = _SELECTOR_RE.search(user[:4000])
+    if m:
+        return "selector:" + m.group(1)
+    m = _ROLE_RE.search(system[:200000])
+    if m:
+        return m.group(1).strip()[:60]
+    words = re.sub(r"[0-9a-f]{8,}", "", user[:300]).split()[:3]
+    return " ".join(words)[:60] or "other"
+
+
+def _scan_claude(path: str, max_lines: int = 400) -> dict:
+    """One bounded pass over a transcript head: the ``entrypoint`` field
+    (``cli`` = typed in a terminal, ``sdk-cli`` = launched headless) and the
+    first real user message. Only user lines are JSON-parsed."""
+    entry = None
+    raw = None
+    try:
+        with open(path, encoding="utf-8") as f:
+            for i, line in enumerate(f):
+                if i >= max_lines:
+                    break
+                if entry is None:
+                    m = _ENTRYPOINT_RE.search(line)
+                    if m:
+                        entry = m.group(1)
+                if raw is None and '"type":"user"' in line:
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    msg = rec.get("message") if isinstance(rec, dict) else None
+                    content = msg.get("content") if isinstance(msg, dict) else None
+                    if rec.get("type") == "user" and isinstance(content, str) \
+                            and _strip_injected_tags(content):
+                        raw = content
+                if entry is not None and raw is not None:
+                    break
+    except OSError:
+        pass
+    return {"entrypoint": entry, "raw": raw}
+
+
+def _classify(s: dict) -> tuple[str, str | None, str | None]:
+    """``(origin, job, name)`` for one discovered session."""
+    if s.get("path"):
+        scan = _scan_claude(s["path"])
+        raw = scan["raw"]
+        entry = scan["entrypoint"]
+        wrapped = _is_wrapped(raw)
+        if entry == "cli":
+            origin = INTERACTIVE
+        elif entry and entry.startswith("sdk"):
+            origin = RUNNER if wrapped else HEADLESS
+        else:
+            origin = RUNNER if wrapped else UNKNOWN
+    else:
+        raw = s.get("raw") or s.get("name")
+        hint = s.get("hint")
+        wrapped = _is_wrapped(raw)
+        if hint == INTERACTIVE:
+            origin = INTERACTIVE
+        elif hint == "automated":
+            origin = RUNNER if wrapped else HEADLESS
+        elif hint == UNKNOWN:
+            origin = UNKNOWN
+        elif wrapped:
+            origin = RUNNER
+        elif raw:
+            origin = INTERACTIVE
+        else:
+            origin = UNKNOWN
+    job = _job_key(raw) if origin in AUTOMATED_ORIGINS else None
+    return origin, job, _display_name(raw)
+
 
 
 def _sqlite_rows(db_path: str, query: str) -> list[sqlite3.Row]:
@@ -271,9 +401,14 @@ def _codex_sessions() -> list[dict]:
             if col in keys and row[col]:
                 name = row[col]
                 break
+        # threads.source: cli/vscode = typed by a human; exec = headless run.
+        source = str(row["source"]).lower() if "source" in keys and row["source"] else ""
+        hint = (INTERACTIVE if source in ("cli", "vscode")
+                else "automated" if source == "exec" else None)
         out.append({
             "session_id": row["id"],
             "name": name,
+            "hint": hint,
             "created_at": _row_timestamp(row, "created_at"),
             "updated_at": _row_timestamp(row, "updated_at"),
         })
@@ -349,6 +484,7 @@ def _antigravity_sessions() -> list[dict]:
         out.append({
             "session_id": conversation_id,
             "name": name,
+            "hint": UNKNOWN,
             "created_at": st.st_ctime,
             "updated_at": st.st_mtime,
         })
@@ -396,12 +532,44 @@ _DISCOVER = {
 }
 
 
+_INDEX_TABLE = "app__code-agent-clis__session_index"
+
+# Rebuildable cache of per-session classification (never the source of truth:
+# drop it and it refills from the transcripts). ``v`` is the discovery
+# ``updated_at`` the row was computed at; a mismatch means "stale, re-read".
+_INDEX_DDL = """
+    session_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    job TEXT,
+    name TEXT,
+    v DOUBLE PRECISION,
+    PRIMARY KEY (session_id, type)
+"""
+
+_ORIGIN_FILTERS = {
+    "mine": (INTERACTIVE,),
+    "automated": AUTOMATED_ORIGINS,
+}
+_UPSERT_CHUNK = 100
+
+
 class SessionStore:
-    """``ctx.db``-backed hide/show overlay on top of on-disk discovery."""
+    """``ctx.db``-backed hide/show overlay on top of on-disk discovery, plus a
+    rebuildable ``session_index`` table holding each session's origin/job/name
+    so a page never re-reads transcripts."""
+
+    # Foreground classification budget per request; the remainder finishes
+    # in a background thread and shows up as ``index.done < index.total``.
+    budget_s = 1.5
 
     def __init__(self, ctx):
         self._ctx = ctx
         ctx.db.create(_TABLE, _TABLE_DDL)
+        ctx.db.create(_INDEX_TABLE, _INDEX_DDL)
+        self._bg_lock = threading.Lock()
+        self._bg_types: set[str] = set()
+        self._bg_threads: list[threading.Thread] = []
 
     def _hidden_ids(self, agent_type: str) -> set[str]:
         rows = self._ctx.db.execute(
@@ -418,37 +586,171 @@ class SessionStore:
         )
         return {r._mapping["session_id"]: r._mapping["name"] for r in rows}
 
-    def list_sessions(
-        self, agent_type: str, limit: int | None = None, before: float | None = None,
-    ) -> list[dict] | tuple[list[dict], int, bool]:
-        """``limit=None`` (legacy callers: TerminalWindow.jsx, MobileApp.jsx,
-        a no-param API call) resolves names for every session and returns a
-        plain list, unchanged from before pagination existed.
+    # -- index ------------------------------------------------------------
 
-        ``limit`` given returns ``(page, total, has_more)`` instead: codex/
-        copilot/cursor already carry a name from their own on-disk store, so
-        paginating them is a no-op beyond slicing: only claude's per-file
-        ``_first_user_message`` read is actually bounded by it.
+    def _index_rows(self, agent_type: str) -> dict[str, tuple]:
+        rows = self._ctx.db.execute(
+            _INDEX_TABLE,
+            "SELECT session_id, origin, job, name, v FROM {table} WHERE type=:type",
+            {"type": agent_type},
+        )
+        out = {}
+        for r in rows:
+            m = r._mapping
+            out[m["session_id"]] = (m["origin"], m["job"], m["name"], m["v"])
+        return out
 
-        Pipeline order matters — hidden sessions must be dropped BEFORE
-        slicing (or a page shrinks below ``limit``), and overrides must be
-        applied AFTER slicing (so a renamed session keeps its name even
-        when its on-disk transcript yields nothing — the override always
-        wins, per v0.12.0).
-        """
+    def _upsert_index(self, agent_type: str, rows: list[tuple]) -> None:
+        """rows: ``(session_id, origin, job, name, v)``."""
+        for i in range(0, len(rows), _UPSERT_CHUNK):
+            chunk = rows[i:i + _UPSERT_CHUNK]
+            params: dict = {"t": agent_type}
+            values = []
+            for j, (sid, origin, job, name, v) in enumerate(chunk):
+                values.append(f"(:s{j}, :t, :o{j}, :j{j}, :n{j}, :v{j})")
+                params.update({f"s{j}": sid, f"o{j}": origin, f"j{j}": job,
+                               f"n{j}": name, f"v{j}": v})
+            self._ctx.db.execute(
+                _INDEX_TABLE,
+                "INSERT INTO {table} (session_id, type, origin, job, name, v) VALUES "
+                + ", ".join(values)
+                + " ON CONFLICT (session_id, type) DO UPDATE SET origin=EXCLUDED.origin, "
+                  "job=EXCLUDED.job, name=EXCLUDED.name, v=EXCLUDED.v",
+                params,
+            )
+
+    def _classify_into(self, agent_type: str, pending: list[dict],
+                       budget: float | None) -> tuple[dict[str, tuple], list[dict]]:
+        """Classify ``pending`` newest-first until the time budget runs out;
+        persist what was done. Returns ``(done_meta, left_over)``."""
+        t0 = time.monotonic()
+        rows, meta = [], {}
+        left: list[dict] = []
+        for n, s in enumerate(pending):
+            if budget is not None and time.monotonic() - t0 > budget:
+                left = pending[n:]
+                break
+            origin, job, name = _classify(s)
+            meta[s["session_id"]] = (origin, job, name)
+            rows.append((s["session_id"], origin, job, name, s["updated_at"]))
+        if rows:
+            self._upsert_index(agent_type, rows)
+        return meta, left
+
+    def _finish_in_background(self, agent_type: str, left: list[dict]) -> None:
+        with self._bg_lock:
+            if agent_type in self._bg_types:
+                return
+            self._bg_types.add(agent_type)
+
+        def run():
+            try:
+                self._classify_into(agent_type, left, None)
+            except Exception:
+                log.warning("sessions: background index build failed (%s)", agent_type,
+                            exc_info=True)
+            finally:
+                with self._bg_lock:
+                    self._bg_types.discard(agent_type)
+
+        t = threading.Thread(target=run, name=f"session-index-{agent_type}", daemon=True)
+        self._bg_threads.append(t)
+        t.start()
+
+    def _snapshot(self, agent_type: str, budget: float | None) -> list[dict]:
+        """Visible sessions, newest first, each carrying ``origin``/``job``/
+        ``name`` (``origin`` None while still unindexed)."""
         discover = _DISCOVER.get(agent_type)
         if discover is None:
-            return ([], 0, False) if limit is not None else []
+            return []
         hidden = self._hidden_ids(agent_type)
-        sessions = [s for s in discover() if s["session_id"] not in hidden]
-        # Tiebreak by session_id so a float-mtime tie sorts deterministically
-        # across pages instead of depending on discover()'s own ordering.
-        sessions.sort(key=lambda s: (s["updated_at"], s["session_id"]), reverse=True)
-        total = len(sessions)
+        by_id: dict[str, dict] = {}
+        for s in discover():
+            sid = s["session_id"]
+            if sid in hidden:
+                continue
+            cur = by_id.get(sid)
+            if cur is None or s["updated_at"] > cur["updated_at"]:
+                by_id[sid] = s
+        sessions = sorted(by_id.values(),
+                          key=lambda s: (s["updated_at"], s["session_id"]), reverse=True)
+        index = self._index_rows(agent_type)
+        pending = [s for s in sessions
+                   if s["session_id"] not in index
+                   or index[s["session_id"]][3] != s["updated_at"]]
+        meta = {sid: v[:3] for sid, v in index.items()}
+        with self._bg_lock:
+            building = agent_type in self._bg_types
+        if pending and building and budget is not None:
+            # A background build is already working through these newest-
+            # first; re-reading the same files here would only double the
+            # cost. Report them as not-yet-indexed (index.done < total).
+            for s in pending:
+                meta.pop(s["session_id"], None)
+        elif pending:
+            done, left = self._classify_into(agent_type, pending, budget)
+            meta.update(done)
+            for s in pending:  # stale rows must not leak the old classification
+                if s["session_id"] not in done:
+                    meta.pop(s["session_id"], None)
+            if left:
+                self._finish_in_background(agent_type, left)
+        out = []
+        for s in sessions:
+            m = meta.get(s["session_id"])
+            out.append({
+                "session_id": s["session_id"],
+                "created_at": s["created_at"],
+                "updated_at": s["updated_at"],
+                "origin": m[0] if m else None,
+                "job": m[1] if m else None,
+                "_name": m[2] if m else s.get("name") and _display_name(s["name"]),
+            })
+        return out
 
-        page = sessions
+    # -- queries ----------------------------------------------------------
+
+    def query(self, agent_type: str, limit: int | None = None, before: float | None = None,
+              before_id: str | None = None, origin: str | None = None,
+              job: str | None = None) -> dict:
+        """One filtered page plus the counts the badge needs.
+
+        Pipeline order matters: hidden sessions are dropped before counting
+        or slicing; the origin/job filter applies before the cursor; name
+        overrides apply after slicing so a rename always wins (v0.12.0). The
+        cursor is the compound ``(updated_at, session_id)`` the list is
+        sorted by, so an mtime tie never drops or repeats a row.
+        """
+        sessions = self._snapshot(agent_type, None if limit is None else self.budget_s)
+        counts = {"mine": 0, "automated": 0, "unknown": 0, "all": len(sessions)}
+        indexed = 0
+        for s in sessions:
+            o = s["origin"]
+            if o is None:
+                continue
+            indexed += 1
+            if o == INTERACTIVE:
+                counts["mine"] += 1
+            elif o in AUTOMATED_ORIGINS:
+                counts["automated"] += 1
+            else:
+                counts["unknown"] += 1
+        counts["unknown"] += len(sessions) - indexed
+
+        wanted = _ORIGIN_FILTERS.get(origin or "")
+        selected = sessions
+        if wanted is not None:
+            selected = [s for s in selected if s["origin"] in wanted]
+        if job is not None:
+            selected = [s for s in selected if s["job"] == job]
+        total = len(selected)
+
+        page = selected
         if before is not None:
-            page = [s for s in page if s["updated_at"] < before]
+            if before_id is not None:
+                page = [s for s in page if (s["updated_at"], s["session_id"]) < (before, before_id)]
+            else:
+                page = [s for s in page if s["updated_at"] < before]
         has_more = False
         if limit is not None:
             has_more = len(page) > limit
@@ -457,23 +759,46 @@ class SessionStore:
         overrides = self._name_overrides(agent_type)
         resolved = []
         for s in page:
-            path = s.get("path")
-            if s["name"] is None and path is not None:
-                name = _resolve_name_cached(path, s["updated_at"])
-            else:
-                name = s["name"]
-            if s["session_id"] in overrides:
-                name = overrides[s["session_id"]]
             resolved.append({
                 "session_id": s["session_id"],
-                "name": name,
+                "name": overrides.get(s["session_id"], s["_name"]),
                 "created_at": s["created_at"],
                 "updated_at": s["updated_at"],
+                "origin": s["origin"] or UNKNOWN,
+                "job": s["job"],
             })
+        return {"sessions": resolved, "total": total, "has_more": has_more,
+                "counts": counts, "index": {"done": indexed, "total": len(sessions)}}
 
+    def groups(self, agent_type: str, origin: str = "automated") -> dict:
+        """Per-job tally of the selected origin, newest job first."""
+        sessions = self._snapshot(agent_type, self.budget_s)
+        wanted = _ORIGIN_FILTERS.get(origin, AUTOMATED_ORIGINS)
+        agg: dict[str, dict] = {}
+        indexed = 0
+        for s in sessions:
+            if s["origin"] is not None:
+                indexed += 1
+            if s["origin"] not in wanted:
+                continue
+            key = s["job"] or "other"
+            g = agg.setdefault(key, {"job": key, "count": 0, "latest": 0.0})
+            g["count"] += 1
+            g["latest"] = max(g["latest"], s["updated_at"])
+        groups = sorted(agg.values(), key=lambda g: (g["latest"], g["job"]), reverse=True)
+        return {"groups": groups, "index": {"done": indexed, "total": len(sessions)}}
+
+    def list_sessions(
+        self, agent_type: str, limit: int | None = None, before: float | None = None,
+    ) -> list[dict] | tuple[list[dict], int, bool]:
+        """Legacy shapes. ``limit=None`` (TerminalWindow.jsx, MobileApp.jsx, a
+        no-param API call) returns the bare list of the original 4-key rows;
+        ``limit`` returns ``(page, total, has_more)``."""
+        r = self.query(agent_type, limit=limit, before=before)
         if limit is None:
-            return resolved
-        return resolved, total, has_more
+            return [{k: s[k] for k in ("session_id", "name", "created_at", "updated_at")}
+                    for s in r["sessions"]]
+        return r["sessions"], r["total"], r["has_more"]
 
     def hide_session(self, agent_type: str, session_id: str, restore: bool = False) -> None:
         self._ctx.db.execute(

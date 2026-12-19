@@ -12,7 +12,9 @@ and therefore is the one that can discover their on-disk sessions).
   GET    /clis                                                   (CLI definitions & flags)
   POST   /build-command                                          (build launch/resume/insecure cmd)
   GET    /agent-sessions?type=<claude|codex|copilot|cursor|antigravity|opencode>
-                         [&limit=<1-200>&before=<updated_at float>]
+                         [&limit=<1-200>&before=<updated_at>&before_id=<session_id>]
+                         [&origin=<mine|automated|all>&job=<key>]
+  GET    /agent-sessions/groups?type=<...>[&origin=automated]    (per-job tallies)
   DELETE /agent-sessions/{session_id}?type=<...>&restore=<0|1>   (soft delete)
   PUT    /agent-sessions/{session_id}?type=<...>   {name}        (rename override)
 
@@ -70,18 +72,40 @@ def build_routes(store: SessionStore) -> FastAPI:
             "insecure": is_insecure_command(command, agent_type),
         }
 
+    # Plain ``def`` (not ``async def``): discovery and the index read are
+    # blocking IO, so FastAPI runs them in its threadpool instead of
+    # stalling the worker's event loop for every other request.
     @app.get("/agent-sessions")
-    async def list_agent_sessions(
+    def list_agent_sessions(
         type: str = Query(...),
         limit: int | None = Query(None, ge=1, le=200),
         before: float | None = Query(None),
+        before_id: str | None = Query(None),
+        origin: str | None = Query(None, pattern="^(mine|automated|all)$"),
+        job: str | None = Query(None, max_length=80),
     ) -> list[dict] | dict:
+        # No ``limit`` AND no filter = the legacy bare array; any new param
+        # opts into the envelope.
+        legacy = limit is None and origin is None and job is None and before_id is None
         if type not in AGENT_TYPES:
-            return [] if limit is None else {"sessions": [], "total": 0, "has_more": False}
-        if limit is None:
+            if legacy:
+                return []
+            return {"sessions": [], "total": 0, "has_more": False,
+                    "counts": {"mine": 0, "automated": 0, "unknown": 0, "all": 0},
+                    "index": {"done": 0, "total": 0}}
+        if legacy:
             return store.list_sessions(type)
-        sessions, total, has_more = store.list_sessions(type, limit=limit, before=before)
-        return {"sessions": sessions, "total": total, "has_more": has_more}
+        return store.query(type, limit=limit, before=before, before_id=before_id,
+                           origin=origin, job=job)
+
+    @app.get("/agent-sessions/groups")
+    def list_agent_session_groups(
+        type: str = Query(...),
+        origin: str = Query("automated", pattern="^(mine|automated)$"),
+    ) -> dict:
+        if type not in AGENT_TYPES:
+            return {"groups": [], "index": {"done": 0, "total": 0}}
+        return store.groups(type, origin=origin)
 
     @app.delete("/agent-sessions/{session_id}")
     async def hide_agent_session(session_id: str, type: str = Query(...),
