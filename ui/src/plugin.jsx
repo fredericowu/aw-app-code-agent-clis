@@ -39,9 +39,8 @@ const SLUG = 'code-agent-clis'; // must match aw-app.json's "id"
 // one of them (this app never installed/managed a gemini CLI).
 const AGENT_TYPES_WITH_SESSIONS = new Set(['claude', 'codex', 'copilot', 'cursor', 'antigravity', 'opencode']);
 
-// Keeps the expensive per-page name resolution bounded (sessions.py's
-// _first_user_message read) regardless of how many sessions exist on disk
-// — see Kanban card 4025bf3b-9510-8124-9a9c-f8bdb1f9ae47.
+// Page size per request; names come from the backend's session index, so
+// this only bounds payload and render cost (card 4025bf3b-9510-8124-9a9c-f8bdb1f9ae47).
 const PAGE_SIZE = 50;
 
 export function register(host) {
@@ -133,6 +132,7 @@ export function register(host) {
       listClis: client.listClis,
       buildCommandRemote: client.buildCommand,
       listSessions: client.listSessions,
+      listGroups: client.listGroups,
       hideSession: client.hideSession,
     };
     window.__awCodeAgentClis = api;
@@ -198,6 +198,150 @@ export function register(host) {
     );
   }
 
+  // ---- per-CLI session store -------------------------------------------------
+  // Lives for the whole page (not the flyout): closing and reopening the flyout
+  // paints the cached rows instantly and revalidates in the background, and the
+  // Agents menu prefetches "Mine" so the first hover usually has data waiting.
+  const REQUEST_TIMEOUT_MS = 8000;
+  const STALE_MS = 4000;
+  const ORIGINS = [['mine', 'Mine'], ['automated', 'Automated'], ['all', 'All']];
+  const store = { entries: {}, meta: {}, version: 0, listeners: new Set() };
+  const bump = () => { store.version += 1; store.listeners.forEach((l) => l()); };
+  const keyOf = (type, origin, job) => `${type}|${origin}|${job ?? ''}`;
+  const entryOf = (key) => store.entries[key]
+    || (store.entries[key] = { status: 'idle', error: null, at: 0, inflight: false });
+
+  function withTimeout(call) {
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => { ctl?.abort(); reject(new Error('Timed out')); }, REQUEST_TIMEOUT_MS);
+    });
+    return Promise.race([call(ctl?.signal), timeout]).finally(() => clearTimeout(timer));
+  }
+
+  // 8s timeout, then one automatic retry, then surface the error (Retry row).
+  async function attempt(call) {
+    try { return await withTimeout(call); } catch (first) {
+      return withTimeout(call);
+    }
+  }
+
+  async function loadView(type, origin, job, { more = false, force = false } = {}) {
+    const e = entryOf(keyOf(type, origin, job));
+    if (e.inflight) return;
+    if (!more && !force && e.status === 'ok' && Date.now() - e.at < STALE_MS) return;
+    const last = more && e.sessions?.length ? e.sessions[e.sessions.length - 1] : null;
+    e.inflight = true;
+    e.status = e.sessions ? 'refreshing' : 'loading';
+    e.error = null;
+    bump();
+    try {
+      const r = await attempt((signal) => client.listSessions(type, {
+        limit: PAGE_SIZE, origin, job, signal,
+        ...(last ? { before: last.updated_at, beforeId: last.session_id } : {}),
+      }));
+      if (more && e.sessions) {
+        const seen = new Set(e.sessions.map((s) => s.session_id));
+        e.sessions = [...e.sessions, ...r.sessions.filter((s) => !seen.has(s.session_id))];
+      } else {
+        e.sessions = r.sessions;
+      }
+      e.total = r.total;
+      e.hasMore = r.hasMore;
+      e.status = 'ok';
+      e.at = Date.now();
+      store.meta[type] = { counts: r.counts, index: r.index };
+    } catch (err) {
+      e.status = 'error';
+      e.error = err?.message || 'Failed to load';
+    } finally {
+      e.inflight = false;
+      bump();
+    }
+  }
+
+  async function loadGroups(type, { force = false } = {}) {
+    const e = entryOf(`${type}|groups`);
+    if (e.inflight) return;
+    if (!force && e.status === 'ok' && Date.now() - e.at < STALE_MS) return;
+    e.inflight = true;
+    e.status = e.groups ? 'refreshing' : 'loading';
+    e.error = null;
+    bump();
+    try {
+      const r = await attempt((signal) => client.listGroups(type, { origin: 'automated', signal }));
+      e.groups = r.groups;
+      e.status = 'ok';
+      e.at = Date.now();
+      store.meta[type] = { ...(store.meta[type] || {}), index: r.index };
+    } catch (err) {
+      e.status = 'error';
+      e.error = err?.message || 'Failed to load';
+    } finally {
+      e.inflight = false;
+      bump();
+    }
+  }
+
+  function prefetch(type) {
+    if (AGENT_TYPES_WITH_SESSIONS.has(type)) loadView(type, 'mine', null);
+  }
+
+  function dropSession(type, sessionId) {
+    Object.keys(store.entries).forEach((k) => {
+      const e = store.entries[k];
+      if (!k.startsWith(`${type}|`) || !e.sessions) return;
+      const before = e.sessions.length;
+      e.sessions = e.sessions.filter((s) => s.session_id !== sessionId);
+      if (e.sessions.length !== before) e.total = Math.max(0, (e.total || 0) - 1);
+      e.at = 0; // revalidate on next open
+    });
+    const m = store.meta[type];
+    if (m?.counts) {
+      m.counts = Object.fromEntries(Object.entries(m.counts).map(([k, v]) => [k, k === 'unknown' ? v : Math.max(0, v - 1)]));
+    }
+    bump();
+  }
+
+  function useStore() {
+    const [, setTick] = useState(0);
+    useEffect(() => {
+      const l = () => setTick((t) => t + 1);
+      store.listeners.add(l);
+      return () => store.listeners.delete(l);
+    }, []);
+  }
+
+  const fmtCount = (n) => (typeof n === 'number' ? n.toLocaleString() : '…');
+
+  function SkeletonRows() {
+    return (
+      <div aria-busy="true" aria-label="Loading sessions">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div key={i} className="px-3 py-2 border-b border-[var(--color-border)] animate-pulse">
+            <div className="h-3 rounded bg-white/10" style={{ width: `${70 - i * 8}%` }} />
+            <div className="h-2 rounded bg-white/5 mt-1.5" style={{ width: '45%' }} />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  function ErrorRow({ message, onRetry }) {
+    return (
+      <div className="px-3 py-3 text-xs flex items-center gap-2 min-w-0">
+        <span className="text-[var(--color-danger)] truncate min-w-0 flex-1">Couldn't load sessions ({message})</span>
+        <button
+          onClick={(e) => { e.stopPropagation(); onRetry(); }}
+          className="shrink-0 px-2 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-accent)] hover:bg-white/5"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   function LauncherRow({
     launcher,
     runningAgentSessionMap,
@@ -208,19 +352,17 @@ export function register(host) {
     onFlyoutEnter,
     onFlyoutLeave,
   }) {
+    useStore();
     const [flyoutOpen, setFlyoutOpen] = useState(false);
-    const [pos, setPos] = useState({ top: 0, left: 0 });
-    const [sessions, setSessions] = useState(null);
-    const [total, setTotal] = useState(0);
-    const [hasMore, setHasMore] = useState(false);
-    const [loadingMore, setLoadingMore] = useState(false);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState(null);
+    const [pos, setPos] = useState({ top: 0, left: 0, width: 320 });
+    const [origin, setOrigin] = useState('mine');
+    const [openJobs, setOpenJobs] = useState({});
     const rowRef = useRef(null);
     const closeTimer = useRef(null);
     const reportedOpenRef = useRef(false);
 
-    const supportsFlyout = AGENT_TYPES_WITH_SESSIONS.has(launcher.key);
+    const type = launcher.key;
+    const supportsFlyout = AGENT_TYPES_WITH_SESSIONS.has(type);
 
     const reportOpen = useCallback(() => {
       if (reportedOpenRef.current) return;
@@ -257,69 +399,208 @@ export function register(host) {
       reportClose();
     }, [cancelClose, reportClose]);
 
+    // Which request backs the current tab.
+    const refresh = useCallback((force) => {
+      if (origin === 'automated') {
+        loadGroups(type, { force });
+        Object.keys(openJobs).forEach((j) => { if (openJobs[j]) loadView(type, 'automated', j, { force }); });
+      } else {
+        loadView(type, origin, null, { force });
+      }
+    }, [type, origin, openJobs]);
+
     const openFlyout = useCallback(() => {
       if (!supportsFlyout) return;
       cancelClose();
       const rect = rowRef.current?.getBoundingClientRect();
-      if (rect) setPos({ top: rect.top, left: rect.right + 4 });
+      if (rect) {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+        const width = Math.max(200, Math.min(320, vw - 16));
+        const left = Math.max(8, Math.min(rect.right + 4, vw - width - 8));
+        setPos({ top: rect.top, left, width });
+      }
+      if (!flyoutOpen) { setOrigin('mine'); setOpenJobs({}); }
       setFlyoutOpen(true);
       reportOpen();
-      if (!loading) {
-        setLoading(true);
-        setError(null);
-        client.listSessions(launcher.key, { limit: PAGE_SIZE })
-          .then(({ sessions: page, total: t, hasMore: hm }) => {
-            setSessions(page);
-            setTotal(t);
-            setHasMore(hm);
-          })
-          .catch((e) => setError(e.message || 'Failed to load'))
-          .finally(() => setLoading(false));
-      }
-    }, [supportsFlyout, cancelClose, reportOpen, loading]); // eslint-disable-line react-hooks/exhaustive-deps
+      loadView(type, 'mine', null); // cached rows paint now; this revalidates
+    }, [supportsFlyout, cancelClose, reportOpen, flyoutOpen, type]);
 
-    const loadMore = useCallback(() => {
-      if (loadingMore || !hasMore || !sessions || sessions.length === 0) return;
-      setLoadingMore(true);
-      const cursor = sessions[sessions.length - 1].updated_at;
-      client.listSessions(launcher.key, { limit: PAGE_SIZE, before: cursor })
-        .then(({ sessions: page, total: t, hasMore: hm }) => {
-          setSessions((prev) => {
-            const seen = new Set((prev || []).map((s) => s.session_id));
-            return [...(prev || []), ...page.filter((s) => !seen.has(s.session_id))];
-          });
-          setTotal(t);
-          setHasMore(hm);
-        })
-        .catch(() => {})
-        .finally(() => setLoadingMore(false));
-    }, [loadingMore, hasMore, sessions, launcher.key]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Revalidate whenever the tab changes while open.
+    useEffect(() => { if (flyoutOpen) refresh(false); }, [flyoutOpen, origin]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // While the backend is still indexing, poll so counts and rows fill in.
+    const meta = store.meta[type];
+    const indexing = !!meta && meta.index.total > 0 && meta.index.done < meta.index.total;
+    useEffect(() => {
+      if (!flyoutOpen || !indexing) return undefined;
+      const t = setInterval(() => refresh(true), 2500);
+      return () => clearInterval(t);
+    }, [flyoutOpen, indexing, refresh]);
+
+    const view = origin === 'automated' ? null : entryOf(keyOf(type, origin, null));
+    const groupsEntry = entryOf(`${type}|groups`);
 
     const onSessionsScroll = useCallback((e) => {
-      if (!hasMore || loadingMore) return;
+      if (!view || !view.hasMore || view.inflight) return;
       const el = e.currentTarget;
-      if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) loadMore();
-    }, [hasMore, loadingMore, loadMore]);
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) loadView(type, origin, null, { more: true });
+    }, [view, type, origin]);
 
-    const knownSessionIds = new Set((sessions || []).map(s => s.session_id));
-    const undetectedLive = (liveAgentSessions || []).filter(s =>
-      s.type === launcher.key && s.alive &&
-      (!s.agent_session_id || !knownSessionIds.has(s.agent_session_id))
-    );
-
-    const sortedSessions = [...(sessions || [])].sort((a, b) => {
-      const aRunning = !!runningAgentSessionMap[`${launcher.key}:${a.session_id}`];
-      const bRunning = !!runningAgentSessionMap[`${launcher.key}:${b.session_id}`];
+    const sortRunningFirst = (list) => [...list].sort((a, b) => {
+      const aRunning = !!runningAgentSessionMap[`${type}:${a.session_id}`];
+      const bRunning = !!runningAgentSessionMap[`${type}:${b.session_id}`];
       if (aRunning !== bRunning) return aRunning ? -1 : 1;
-
       const aTs = (a.updated_at || a.created_at || 0) * 1000;
       const bTs = (b.updated_at || b.created_at || 0) * 1000;
       if (aTs !== bTs) return bTs - aTs;
-
-      const aName = (a.name || '(untitled)').toLowerCase();
-      const bName = (b.name || '(untitled)').toLowerCase();
-      return aName.localeCompare(bName);
+      return (a.name || '(untitled)').toLowerCase().localeCompare((b.name || '(untitled)').toLowerCase());
     });
+
+    const known = new Set();
+    Object.keys(store.entries).forEach((k) => {
+      if (k.startsWith(`${type}|`)) (store.entries[k].sessions || []).forEach((s) => known.add(s.session_id));
+    });
+    // Terminals the user just launched: real rows reading "Running" (never a
+    // stuck "starting…"); they belong to Mine and All, not to Automated.
+    const undetectedLive = origin === 'automated' ? [] : (liveAgentSessions || []).filter((s) =>
+      s.type === type && s.alive && (!s.agent_session_id || !known.has(s.agent_session_id))
+    );
+
+    const renderSession = (s) => {
+      const idSlice = s.session_id ? `${s.session_id.slice(0, 8)}-${s.session_id.slice(9, 13)}…` : '';
+      const display = s.name || idSlice || '(untitled)';
+      let when = '';
+      const tsSrc = s.updated_at
+        ? new Date(s.updated_at * 1000)
+        : (s.created_at ? new Date(s.created_at * 1000) : null);
+      if (tsSrc && !isNaN(tsSrc)) {
+        when = `${tsSrc.toLocaleDateString()} ${tsSrc.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+      }
+      const sub = [idSlice, when].filter(Boolean).join(' · ');
+      const runningTerminalId = runningAgentSessionMap[`${type}:${s.session_id}`];
+      const hide = (e) => {
+        e.stopPropagation();
+        dropSession(type, s.session_id);
+        client.hideSession(type, s.session_id).catch(() => {});
+      };
+      return (
+        <div
+          key={s.session_id}
+          className="group relative w-full min-w-0 hover:bg-white/5 transition-colors border-b border-[var(--color-border)] last:border-0"
+        >
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              closeFlyout();
+              if (runningTerminalId) onOpenRunningAgentSession(runningTerminalId);
+              else onResume(type, s.session_id, display);
+            }}
+            className="w-full min-w-0 text-left px-3 py-2 pr-9"
+            title={`${runningTerminalId ? 'Open' : 'Resume'} "${display}" (${s.session_id})`}
+          >
+            <div className="text-xs font-medium text-[var(--color-text-primary)] truncate flex items-center gap-2 min-w-0">
+              {runningTerminalId && <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />}
+              <span className="truncate min-w-0">{display}</span>
+            </div>
+            <div className="text-[10px] text-[var(--color-text-muted)] mt-0.5 truncate">{sub}</div>
+          </button>
+          <button
+            onClick={hide}
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-[var(--color-danger)]/20 text-[var(--color-text-muted)] hover:text-[var(--color-danger)] transition-opacity cursor-pointer"
+            title="Hide from picker (transcript kept on disk)"
+          >
+            <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6M14 11v6" />
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+            </svg>
+          </button>
+        </div>
+      );
+    };
+
+    const loadMoreButton = (e, onMore) => (e.hasMore && (
+      <button
+        onClick={(ev) => { ev.stopPropagation(); onMore(); }}
+        disabled={e.inflight}
+        className="w-full text-left px-3 py-2 text-xs text-[var(--color-text-muted)] hover:bg-white/5 disabled:opacity-60"
+      >
+        {e.inflight ? 'Loading…' : `Load more (${Math.max(0, (e.total || 0) - (e.sessions?.length || 0))} remaining)`}
+      </button>
+    ));
+
+    // Body of the list for the active tab.
+    let body;
+    if (origin === 'automated') {
+      const ge = groupsEntry;
+      if (!ge.groups && ge.status === 'error') {
+        body = <ErrorRow message={ge.error} onRetry={() => loadGroups(type, { force: true })} />;
+      } else if (!ge.groups) {
+        body = <SkeletonRows />;
+      } else if (ge.groups.length === 0) {
+        body = <div className="px-3 py-3 text-xs text-[var(--color-text-muted)]">{indexing ? 'Still indexing sessions…' : 'No automated sessions.'}</div>;
+      } else {
+        body = (
+          <>
+            {ge.status === 'error' && <ErrorRow message={ge.error} onRetry={() => loadGroups(type, { force: true })} />}
+            {ge.groups.map((g) => {
+              const isOpen = !!openJobs[g.job];
+              const je = isOpen ? entryOf(keyOf(type, 'automated', g.job)) : null;
+              return (
+                <div key={g.job} className="border-b border-[var(--color-border)] last:border-0 min-w-0">
+                  <button
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      setOpenJobs((p) => ({ ...p, [g.job]: !p[g.job] }));
+                      if (!isOpen) loadView(type, 'automated', g.job, { force: true });
+                    }}
+                    aria-expanded={isOpen}
+                    className="w-full min-w-0 text-left px-3 py-2 text-xs flex items-center gap-2 hover:bg-white/5"
+                  >
+                    <span className="text-[var(--color-text-muted)] shrink-0">{isOpen ? '▾' : '▸'}</span>
+                    <span className="truncate min-w-0 flex-1 text-[var(--color-text-primary)]">{g.job}</span>
+                    <span className="shrink-0 text-[10px] text-[var(--color-text-muted)]">{fmtCount(g.count)}</span>
+                  </button>
+                  {isOpen && je && (
+                    <div className="pl-3 min-w-0">
+                      {!je.sessions && je.status === 'error'
+                        ? <ErrorRow message={je.error} onRetry={() => loadView(type, 'automated', g.job, { force: true })} />
+                        : !je.sessions ? <SkeletonRows /> : (
+                          <>
+                            {sortRunningFirst(je.sessions).map(renderSession)}
+                            {loadMoreButton(je, () => loadView(type, 'automated', g.job, { more: true }))}
+                          </>
+                        )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        );
+      }
+    } else if (!view.sessions && view.status === 'error') {
+      body = <ErrorRow message={view.error} onRetry={() => loadView(type, origin, null, { force: true })} />;
+    } else if (!view.sessions) {
+      body = undetectedLive.length ? null : <SkeletonRows />;
+    } else {
+      body = (
+        <>
+          {view.status === 'error' && <ErrorRow message={view.error} onRetry={() => loadView(type, origin, null, { force: true })} />}
+          {view.sessions.length === 0 && undetectedLive.length === 0 && view.status !== 'error' && (
+            <div className="px-3 py-3 text-xs text-[var(--color-text-muted)]">
+              {indexing ? 'Still indexing sessions…' : origin === 'mine' ? 'No sessions started from here yet.' : 'No previous sessions for this project.'}
+            </div>
+          )}
+          {sortRunningFirst(view.sessions).map(renderSession)}
+          {loadMoreButton(view, () => loadView(type, origin, null, { more: true }))}
+        </>
+      );
+    }
+
+    const counts = meta?.counts;
+    const headerCount = counts ? counts[origin] : undefined;
 
     return (
       <>
@@ -354,12 +635,14 @@ export function register(host) {
             onScroll={onSessionsScroll}
             className="fixed bg-[var(--color-bg-secondary)] border border-[var(--color-border)] rounded-lg shadow-2xl shadow-black/60"
             style={{
-              top: pos.top - 5,
+              top: Math.max(8, pos.top - 5),
               left: pos.left,
               zIndex: 99999,
-              width: 320,
+              width: pos.width,
+              maxWidth: 'calc(100vw - 16px)',
               maxHeight: '70vh',
               overflowY: 'auto',
+              overflowX: 'hidden',
             }}
           >
             <button
@@ -370,26 +653,38 @@ export function register(host) {
               }}
               title="New session"
               aria-label={`Start new ${launcher.label} session`}
-              className="w-full text-left px-3 py-2 text-xs text-[var(--color-accent)] hover:bg-white/5 border-b border-[var(--color-border)] flex items-center gap-1.5"
+              className="w-full text-left px-3 py-2 text-xs text-[var(--color-accent)] hover:bg-white/5 border-b border-[var(--color-border)] flex items-center gap-1.5 min-w-0"
             >
               <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 5v14M5 12h14" /></svg>
-              <span className="font-medium">New Session</span>
-              <span className="ml-auto text-[10px] text-[var(--color-text-muted)]">{total}</span>
+              <span className="font-medium truncate">New Session</span>
+              <span className="ml-auto shrink-0 text-[10px] text-[var(--color-text-muted)]">{fmtCount(headerCount)}</span>
             </button>
 
-            {loading && (
-              <div className="px-3 py-3 text-xs text-[var(--color-text-muted)]">Loading…</div>
+            <div role="tablist" aria-label="Session origin" className="flex border-b border-[var(--color-border)] text-[11px]">
+              {ORIGINS.map(([key, label]) => (
+                <button
+                  key={key}
+                  role="tab"
+                  aria-selected={origin === key}
+                  onClick={(e) => { e.stopPropagation(); setOrigin(key); }}
+                  className={`flex-1 min-w-0 px-2 py-1.5 truncate ${origin === key
+                    ? 'text-[var(--color-accent)] border-b-2 border-[var(--color-accent)]'
+                    : 'text-[var(--color-text-muted)] hover:bg-white/5'}`}
+                >
+                  {label} <span className="opacity-70">{fmtCount(counts?.[key])}</span>
+                </button>
+              ))}
+            </div>
+            {indexing && (
+              <div className="px-3 py-1 text-[10px] text-[var(--color-text-muted)]">
+                Indexing sessions… {fmtCount(meta.index.done)}/{fmtCount(meta.index.total)}
+              </div>
             )}
-            {error && !loading && (
-              <div className="px-3 py-3 text-xs text-[var(--color-danger)]">Failed to load: {error}</div>
-            )}
-            {!loading && !error && sessions && sessions.length === 0 && undetectedLive.length === 0 && (
-              <div className="px-3 py-3 text-xs text-[var(--color-text-muted)]">No previous sessions for this project.</div>
-            )}
+
             {undetectedLive.map((t) => (
               <div
                 key={t.id}
-                className="group relative w-full hover:bg-white/5 transition-colors border-b border-[var(--color-border)] last:border-0"
+                className="group relative w-full min-w-0 hover:bg-white/5 transition-colors border-b border-[var(--color-border)] last:border-0"
               >
                 <button
                   onClick={(e) => {
@@ -397,85 +692,18 @@ export function register(host) {
                     closeFlyout();
                     onOpenRunningAgentSession(t.id);
                   }}
-                  className="w-full text-left px-3 py-2 pr-9"
-                  title={`Open running session "${t.name}" (session ID not yet detected)`}
+                  className="w-full min-w-0 text-left px-3 py-2 pr-9"
+                  title={`Open running session "${t.name}"`}
                 >
-                  <div className="text-xs font-medium text-[var(--color-text-primary)] truncate flex items-center gap-2">
+                  <div className="text-xs font-medium text-[var(--color-text-primary)] truncate flex items-center gap-2 min-w-0">
                     <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                    <span className="truncate">{t.name}</span>
+                    <span className="truncate min-w-0">{t.name}</span>
                   </div>
-                  <div className="text-[10px] text-[var(--color-text-muted)] mt-0.5">starting…</div>
+                  <div className="text-[10px] text-[var(--color-text-muted)] mt-0.5">Running</div>
                 </button>
               </div>
             ))}
-            {!loading && !error && sessions && sortedSessions.map((s) => {
-              const idSlice = s.session_id ? `${s.session_id.slice(0, 8)}-${s.session_id.slice(9, 13)}…` : '';
-              const display = s.name || idSlice || '(untitled)';
-              let when = '';
-              const tsSrc = s.updated_at
-                ? new Date(s.updated_at * 1000)
-                : (s.created_at ? new Date(s.created_at * 1000) : null);
-              if (tsSrc && !isNaN(tsSrc)) {
-                when = `${tsSrc.toLocaleDateString()} ${tsSrc.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-              }
-              const sub = [idSlice, when].filter(Boolean).join(' · ');
-              const runningTerminalId = runningAgentSessionMap[`${launcher.key}:${s.session_id}`];
-              const hideSession = (e) => {
-                e.stopPropagation();
-                setSessions((prev) => (prev || []).filter((x) => x.session_id !== s.session_id));
-                setTotal((prev) => Math.max(0, prev - 1));
-                client.hideSession(launcher.key, s.session_id).catch(() => {});
-              };
-              return (
-                <div
-                  key={s.session_id}
-                  className="group relative w-full hover:bg-white/5 transition-colors border-b border-[var(--color-border)] last:border-0"
-                >
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeFlyout();
-                      if (runningTerminalId) {
-                        onOpenRunningAgentSession(runningTerminalId);
-                      } else {
-                        onResume(launcher.key, s.session_id, display);
-                      }
-                    }}
-                    className="w-full text-left px-3 py-2 pr-9"
-                    title={`${runningTerminalId ? 'Open' : 'Resume'} "${display}" (${s.session_id})`}
-                  >
-                    <div className="text-xs font-medium text-[var(--color-text-primary)] truncate flex items-center gap-2">
-                      {runningTerminalId && (
-                        <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                      )}
-                      <span className="truncate">{display}</span>
-                    </div>
-                    <div className="text-[10px] text-[var(--color-text-muted)] mt-0.5 truncate">{sub}</div>
-                  </button>
-                  <button
-                    onClick={hideSession}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-[var(--color-danger)]/20 text-[var(--color-text-muted)] hover:text-[var(--color-danger)] transition-opacity cursor-pointer"
-                    title="Hide from picker (transcript kept on disk)"
-                  >
-                    <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <polyline points="3 6 5 6 21 6" />
-                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                      <path d="M10 11v6M14 11v6" />
-                      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                    </svg>
-                  </button>
-                </div>
-              );
-            })}
-            {!loading && !error && hasMore && (
-              <button
-                onClick={(e) => { e.stopPropagation(); loadMore(); }}
-                disabled={loadingMore}
-                className="w-full text-left px-3 py-2 text-xs text-[var(--color-text-muted)] hover:bg-white/5 disabled:opacity-60"
-              >
-                {loadingMore ? 'Loading…' : `Load more (${Math.max(0, total - (sessions?.length || 0))} remaining)`}
-              </button>
-            )}
+            {body}
           </div>,
           document.body
         )}
@@ -507,6 +735,8 @@ export function register(host) {
       mouseInsideRef.current = true;
       clearTimeout(closeTimer.current);
       setOpen(true);
+      // Warm the default "Mine" view of every CLI so the first flyout hover paints.
+      AGENT_TYPES_WITH_SESSIONS.forEach(prefetch);
     }, []);
 
     const handleLeave = useCallback(() => {
