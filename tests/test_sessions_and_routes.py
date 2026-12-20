@@ -201,7 +201,7 @@ def test_limit_returns_envelope_with_total_and_has_more(client, store, monkeypat
     resp = client.get("/agent-sessions", params={"type": "claude", "limit": 3})
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body.keys()) == {"sessions", "total", "has_more"}
+    assert set(body.keys()) == {"sessions", "total", "has_more", "counts", "index"}
     assert body["total"] == 10
     assert body["has_more"] is True
     assert len(body["sessions"]) == 3
@@ -259,31 +259,31 @@ def test_override_name_wins_even_though_it_is_applied_after_slicing(client, stor
     assert renamed["name"] == "Rotacao de chaves"
 
 
-def test_name_resolution_call_count_equals_page_size_not_total(store, monkeypatch):
-    # The whole point of this fix: paginate the EXPENSIVE name resolution,
-    # not just the response. A page of 3 must resolve exactly 3 names, even
-    # when there are 10 claude sessions carrying a `path` to resolve from.
+def test_transcripts_are_read_once_then_served_from_the_index(store, monkeypatch):
+    # The index is the point: a repeat page must not re-read any transcript,
+    # and only a changed mtime re-reads that one file.
     discovered = [
         {"session_id": f"c-{i}", "name": None, "created_at": float(i),
          "updated_at": float(100 - i), "path": f"/fake/c-{i}.jsonl"}
         for i in range(10)
     ]
     monkeypatch.setitem(sessions_mod._DISCOVER, "claude", lambda: list(discovered))
-
     calls = []
 
-    def fake_first_user_message(path, max_len=60):
+    def fake_scan(path, max_lines=400):
         calls.append(path)
-        return f"name for {path}"
+        return {"entrypoint": "cli", "raw": f"name for {path}"}
 
-    monkeypatch.setattr(sessions_mod, "_first_user_message", fake_first_user_message)
-    sessions_mod._name_cache.clear()
+    monkeypatch.setattr(sessions_mod, "_scan_claude", fake_scan)
 
     page, total, has_more = store.list_sessions("claude", limit=3)
-    assert total == 10
-    assert has_more is True
-    assert len(calls) == 3
-    assert len(page) == 3
+    assert (total, has_more, len(page)) == (10, True, 3)
+    assert len(calls) == 10  # first touch builds the index (within budget)
+    store.list_sessions("claude", limit=3)
+    assert len(calls) == 10  # repeat: zero transcript reads
+    discovered[4] = dict(discovered[4], updated_at=500.0)
+    store.list_sessions("claude", limit=3)
+    assert calls[10:] == ["/fake/c-4.jsonl"]
 
 
 def test_antigravity_discovers_documented_last_conversation_cache(tmp_path, monkeypatch):
