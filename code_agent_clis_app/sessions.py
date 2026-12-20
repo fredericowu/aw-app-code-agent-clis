@@ -38,8 +38,12 @@ log = logging.getLogger("aw_apps.code_agent_clis.sessions")
 # picker showed that wrapper text as the session name — and since it read
 # as garbage, it also LOOKED like a second, unrelated session duplicating
 # whatever live terminal was already open for the same conversation.
-_TAG_DROP = ("INSTRUCTIONS", "environment_context", "turn_aborted", "timestamp", "local-command-caveat")
+_TAG_DROP = ("INSTRUCTIONS", "environment_context", "turn_aborted", "timestamp", "local-command-caveat",
+             "local-command-stdout", "command-message")
 _TAG_UNWRAP = ("user_query",)
+_COMMAND_TAG_RE = re.compile(r"<command-(?:name|args)\b[^>]*>(.*?)</command-(?:name|args)>", re.DOTALL)
+# A tag cut short by truncation leaves a bare opener/closer behind.
+_STRAY_COMMAND_TAG_RE = re.compile(r"</?command-(?:name|message|args)\b[^>]*>")
 
 
 def _strip_injected_tags(text: str) -> str:
@@ -77,6 +81,11 @@ def _strip_injected_tags(text: str) -> str:
             if re.match(rf"^<{tag}\b[^>]*>", cur):
                 cur = ""
                 break
+        # Claude's slash-command record: "<command-name>/login</command-name>
+        # <command-message>..</command-message><command-args>x</command-args>"
+        # - keep the command and its args as the label, lose the markup.
+        cur = _COMMAND_TAG_RE.sub(lambda m: f" {m.group(1).strip()} ", cur)
+        cur = _STRAY_COMMAND_TAG_RE.sub("", cur).strip()
         for tag in _TAG_UNWRAP:
             m = re.match(
                 rf"<{tag}\b[^>]*>(.*?)</{tag}>\s*(.*)",
@@ -416,13 +425,53 @@ def _codex_sessions() -> list[dict]:
     return out
 
 
+def _copilot_state_sessions(base: str) -> list[dict]:
+    """``~/.copilot/session-state/<id>/workspace.yaml`` — written as soon as a
+    session starts. ``session-store.db`` is only populated once a session has
+    turns, so a fresh install (or one whose sessions never got a turn) has
+    the state dirs and no db rows at all."""
+    out = []
+    for path in glob.glob(os.path.join(base, "*", "workspace.yaml")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read(8192)
+            st = os.stat(path)
+        except OSError:
+            continue
+        fields = {}
+        for line in text.splitlines():
+            key, sep, val = line.partition(":")
+            if sep and key.strip() in ("id", "cwd", "summary", "name", "created_at", "updated_at"):
+                fields[key.strip()] = val.strip().strip("'\"")
+        sid = fields.get("id") or os.path.basename(os.path.dirname(path))
+        cwd = fields.get("cwd") or ""
+        name = fields.get("summary") or fields.get("name") or (
+            os.path.basename(cwd.rstrip("/")) or None)
+
+        def ts(key, default):
+            try:
+                return datetime.datetime.fromisoformat(
+                    fields[key].replace("Z", "+00:00")).timestamp()
+            except (KeyError, ValueError):
+                return default
+        out.append({
+            "session_id": sid,
+            "name": name,
+            "created_at": ts("created_at", st.st_ctime),
+            "updated_at": ts("updated_at", st.st_mtime),
+        })
+    return out
+
+
 def _copilot_sessions() -> list[dict]:
     """GitHub Copilot CLI keeps a ``sessions`` table (id/cwd/repository/
     branch/summary/created_at/updated_at) in ``~/.copilot/session-store.db``
-    — resume via ``copilot --resume=<id>``.
+    — resume via ``copilot --resume=<id>`` — plus one ``session-state/<id>/
+    workspace.yaml`` per session. The db is only written once a session has
+    turns, so the state dirs are merged in (the db row wins on a shared id).
     """
-    db_path = os.path.join(os.path.expanduser("~"), ".copilot", "session-store.db")
-    rows = _sqlite_rows(db_path, "SELECT * FROM sessions")
+    home = os.path.join(os.path.expanduser("~"), ".copilot")
+    rows = _sqlite_rows(os.path.join(home, "session-store.db"), "SELECT * FROM sessions")
     out = []
     for row in rows:
         keys = row.keys()
@@ -435,6 +484,9 @@ def _copilot_sessions() -> list[dict]:
             "created_at": _row_timestamp(row, "created_at"),
             "updated_at": _row_timestamp(row, "updated_at"),
         })
+    seen = {s["session_id"] for s in out}
+    out.extend(s for s in _copilot_state_sessions(os.path.join(home, "session-state"))
+               if s["session_id"] not in seen)
     return out
 
 

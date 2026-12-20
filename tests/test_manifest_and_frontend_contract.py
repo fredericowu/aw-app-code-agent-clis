@@ -132,3 +132,30 @@ def test_revalidation_of_a_short_list_just_takes_the_fresh_page():
     old = {"sessions": _rows(range(150)), "hasMore": True}
     r = _merge(old, _rows(range(10)), False)
     assert len(r["sessions"]) == 10 and r["hasMore"] is False
+
+
+# --- PR #16 LOW: hiding a session only shrinks its own origin bucket + all ---
+
+def _drop(counts, origin):
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        import pytest
+        pytest.skip("node not installed")
+    script = (
+        f"import {{ dropCount }} from {json.dumps((ROOT / 'ui' / 'src' / 'merge.js').as_uri())};"
+        f"console.log(JSON.stringify(dropCount({json.dumps(counts)}, {json.dumps(origin)})));"
+    )
+    return json.loads(subprocess.run([node, "--input-type=module", "-e", script],
+                                     capture_output=True, text=True, check=True).stdout)
+
+
+def test_hiding_a_mine_session_leaves_automated_alone():
+    c = {"mine": 5, "automated": 10, "unknown": 2, "all": 17}
+    assert _drop(c, "interactive") == {"mine": 4, "automated": 10, "unknown": 2, "all": 16}
+
+
+def test_hiding_a_runner_or_headless_session_shrinks_automated_only():
+    c = {"mine": 5, "automated": 10, "unknown": 2, "all": 17}
+    assert _drop(c, "runner")["automated"] == 9 and _drop(c, "headless")["mine"] == 5

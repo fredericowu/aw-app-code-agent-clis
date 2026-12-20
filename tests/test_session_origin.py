@@ -315,3 +315,28 @@ def test_other_group_round_trips_through_the_job_filter(home, store):
     assert groups[0]["job"] == "other" and groups[0]["count"] == 1
     body = store.query("claude", limit=5, origin="mine", job="other")
     assert [s["session_id"] for s in body["sessions"]] == ["m"]
+
+
+# --- card 43c5bf3b follow-ups -------------------------------------------------
+
+def test_command_name_tags_become_a_clean_label():
+    from code_agent_clis_app.sessions import _display_name
+    raw = ("<command-name>/login</command-name>\n<command-message>login</command-message>\n"
+           "<command-args></command-args>")
+    assert _display_name(raw) == "/login"
+    assert _display_name("<command-name>/lo") == "/lo"  # truncated tag, no markup left
+
+
+def test_copilot_discovery_falls_back_to_session_state_dirs(tmp_path, monkeypatch):
+    """session-store.db is only written once a session has turns; the
+    session-state/<id>/workspace.yaml is always there."""
+    from code_agent_clis_app import sessions
+    d = tmp_path / ".copilot" / "session-state" / "22cb0423-1aff"
+    d.mkdir(parents=True)
+    (d / "workspace.yaml").write_text(
+        "id: 22cb0423-1aff\ncwd: /opt/aw-workspace\nrepository: x/y\n"
+        "created_at: 2026-10-07T17:41:07.301Z\nupdated_at: 2026-10-07T17:41:07.322Z\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    out = sessions._copilot_sessions()
+    assert [s["session_id"] for s in out] == ["22cb0423-1aff"]
+    assert out[0]["name"] == "aw-workspace" and out[0]["updated_at"] > 1.7e9

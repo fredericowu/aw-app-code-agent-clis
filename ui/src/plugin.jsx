@@ -21,7 +21,7 @@
 // terminal management API exposed by `aw-app-terminal` (`window.__awTerminal`).
 
 import { createClient } from './client.js';
-import { mergeRevalidated } from './merge.js';
+import { mergeRevalidated, dropCount } from './merge.js';
 import {
   AGENT_CLIS,
   ANTIGRAVITY_AGENT,
@@ -291,7 +291,7 @@ export function register(host) {
     if (AGENT_TYPES_WITH_SESSIONS.has(type)) loadView(type, 'mine', null);
   }
 
-  function dropSession(type, sessionId) {
+  function dropSession(type, sessionId, origin) {
     Object.keys(store.entries).forEach((k) => {
       const e = store.entries[k];
       if (!k.startsWith(`${type}|`) || !e.sessions) return;
@@ -302,8 +302,10 @@ export function register(host) {
     });
     const m = store.meta[type];
     if (m?.counts) {
-      m.counts = Object.fromEntries(Object.entries(m.counts).map(([k, v]) => [k, k === 'unknown' ? v : Math.max(0, v - 1)]));
+      m.counts = dropCount(m.counts, origin);
     }
+    const g = store.entries[`${type}|groups`];
+    if (g) g.at = 0; // per-job tallies are stale after a hide
     bump();
   }
 
@@ -483,7 +485,7 @@ export function register(host) {
       const runningTerminalId = runningAgentSessionMap[`${type}:${s.session_id}`];
       const hide = (e) => {
         e.stopPropagation();
-        dropSession(type, s.session_id);
+        dropSession(type, s.session_id, s.origin);
         client.hideSession(type, s.session_id).catch(() => {});
       };
       return (
