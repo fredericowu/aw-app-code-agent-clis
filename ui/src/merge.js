@@ -18,3 +18,12 @@ export function mergeRevalidated(old, fresh, freshHasMore) {
       || (s.updated_at === last.updated_at && s.session_id < last.session_id)));
   return { sessions: [...freshRows, ...tail], hasMore: tail.length ? !!old.hasMore : true };
 }
+
+// A hidden session belongs to exactly one of mine/automated/unknown (plus
+// "all"), so only its own bucket and "all" shrink - not every tab's badge.
+export function dropCount(counts, origin) {
+  const bucket = origin === 'interactive' ? 'mine'
+    : (origin === 'runner' || origin === 'headless') ? 'automated' : 'unknown';
+  return Object.fromEntries(Object.entries(counts).map(
+    ([k, v]) => [k, (k === bucket || k === 'all') ? Math.max(0, v - 1) : v]));
+}
