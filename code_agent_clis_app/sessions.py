@@ -225,6 +225,7 @@ _USER_MARKER_TAIL_RE = re.compile(r"^\[USER\]$", re.MULTILINE)
 _ROLE_RE = re.compile(r"You are (?:a|an|the)\s+\*\*([^*\n]{1,40})\*\*")
 _SELECTOR_RE = re.compile(r"selector:\s*([\w.-]{1,40})")
 _SLASH_RE = re.compile(r"^/([\w:.-]{1,60})")
+_USER_TYPE_RE = re.compile(r'"type"\s*:\s*"user"')
 _ENTRYPOINT_RE = re.compile(r'"entrypoint"\s*:\s*"([^"]*)"')
 
 
@@ -296,7 +297,7 @@ def _scan_claude(path: str, max_lines: int = 400) -> dict:
                     m = _ENTRYPOINT_RE.search(line)
                     if m:
                         entry = m.group(1)
-                if raw is None and '"type":"user"' in line:
+                if raw is None and _USER_TYPE_RE.search(line):
                     try:
                         rec = json.loads(line)
                     except ValueError:
@@ -742,7 +743,7 @@ class SessionStore:
         if wanted is not None:
             selected = [s for s in selected if s["origin"] in wanted]
         if job is not None:
-            selected = [s for s in selected if s["job"] == job]
+            selected = [s for s in selected if (s["job"] or "other") == job]
         total = len(selected)
 
         page = selected

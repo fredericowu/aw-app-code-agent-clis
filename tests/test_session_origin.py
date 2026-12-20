@@ -55,7 +55,8 @@ WRAPPER = ("[SYSTEM]\nExecution context for this turn: X=1\n\n[SYSTEM]\n"
 TELEGRAM = "/aw-agent-telegram\nCONTEXT:\n- source: telegram\nUSER_MESSAGE:\nhello there\n"
 
 
-def _claude(home: Path, name: str, entrypoint: str, text: str, mtime: float, sub=False):
+def _claude(home: Path, name: str, entrypoint: str, text: str, mtime: float, sub=False,
+            compact=True):
     d = home / ".claude" / "projects" / "-proj"
     if sub:
         d = d / "parent-uuid" / "subagents"
@@ -65,7 +66,7 @@ def _claude(home: Path, name: str, entrypoint: str, text: str, mtime: float, sub
         {"type": "queue-operation", "operation": "enqueue", "content": text},
         {"type": "user", "entrypoint": entrypoint, "message": {"role": "user", "content": text}},
     ]
-    p.write_text("\n".join(json.dumps(r, separators=(",", ":")) for r in recs) + "\n")
+    p.write_text("\n".join(json.dumps(r, separators=(",", ":") if compact else None) for r in recs) + "\n")
     import os
     os.utime(p, (mtime, mtime))
 
@@ -298,3 +299,19 @@ def test_display_name_is_one_function_strip_and_truncate():
     assert sm._display_name(WRAPPER) == "Kanban handoff abc123"
     assert sm._display_name("x" * 200) == "x" * 60 + "…"
     assert sm._display_name("<local-command-caveat>c</local-command-caveat>") is None
+
+
+@pytest.mark.parametrize("compact", [True, False])
+def test_claude_classification_accepts_any_json_whitespace(home, store, compact):
+    _claude(home, "w", "sdk-cli", WRAPPER, 100, compact=compact)
+    body = store.query("claude", limit=5)
+    assert body["sessions"][0]["origin"] == "runner"
+    assert body["sessions"][0]["job"] == "Coder"
+
+
+def test_other_group_round_trips_through_the_job_filter(home, store):
+    _claude(home, "m", "cli", "typed by a human", 100)
+    groups = store.groups("claude", origin="mine")["groups"]
+    assert groups[0]["job"] == "other" and groups[0]["count"] == 1
+    body = store.query("claude", limit=5, origin="mine", job="other")
+    assert [s["session_id"] for s in body["sessions"]] == ["m"]
