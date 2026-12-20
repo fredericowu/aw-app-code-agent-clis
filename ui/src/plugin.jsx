@@ -21,6 +21,7 @@
 // terminal management API exposed by `aw-app-terminal` (`window.__awTerminal`).
 
 import { createClient } from './client.js';
+import { mergeRevalidated } from './merge.js';
 import {
   AGENT_CLIS,
   ANTIGRAVITY_AGENT,
@@ -244,11 +245,13 @@ export function register(host) {
       if (more && e.sessions) {
         const seen = new Set(e.sessions.map((s) => s.session_id));
         e.sessions = [...e.sessions, ...r.sessions.filter((s) => !seen.has(s.session_id))];
+        e.hasMore = r.hasMore;
       } else {
-        e.sessions = r.sessions;
+        const m = mergeRevalidated(e, r.sessions, r.hasMore);
+        e.sessions = m.sessions;
+        e.hasMore = m.hasMore;
       }
       e.total = r.total;
-      e.hasMore = r.hasMore;
       e.status = 'ok';
       e.at = Date.now();
       store.meta[type] = { counts: r.counts, index: r.index };

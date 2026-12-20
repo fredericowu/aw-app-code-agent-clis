@@ -1,54 +1,61 @@
-function je({ apiUrl: e, fetchImpl: c = fetch }) {
-  async function y() {
-    const g = await c(e("/clis"));
-    if (!g.ok) throw new Error(`GET /clis -> ${g.status}`);
-    const h = await g.json();
-    return Array.isArray(h) ? h : [];
+function je({ apiUrl: e, fetchImpl: a = fetch }) {
+  async function b() {
+    const p = await a(e("/clis"));
+    if (!p.ok) throw new Error(`GET /clis -> ${p.status}`);
+    const l = await p.json();
+    return Array.isArray(l) ? l : [];
   }
-  async function j(g) {
-    const h = await c(e("/build-command"), {
+  async function O(p) {
+    const l = await a(e("/build-command"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(g || {})
+      body: JSON.stringify(p || {})
     });
-    if (!h.ok) throw new Error(`POST /build-command -> ${h.status}`);
-    return h.json();
+    if (!l.ok) throw new Error(`POST /build-command -> ${l.status}`);
+    return l.json();
   }
-  async function E(g, { limit: h, before: T, beforeId: F, origin: M, job: k, signal: H } = {}) {
-    var S, X;
-    let p = `type=${encodeURIComponent(g)}`;
-    h != null && (p += `&limit=${encodeURIComponent(h)}`), T != null && (p += `&before=${encodeURIComponent(T)}`), F != null && (p += `&before_id=${encodeURIComponent(F)}`), M != null && (p += `&origin=${encodeURIComponent(M)}`), k != null && (p += `&job=${encodeURIComponent(k)}`);
-    const P = await c(e(`/agent-sessions?${p}`), H ? { signal: H } : void 0);
+  async function k(p, { limit: l, before: A, beforeId: F, origin: E, job: _, signal: H } = {}) {
+    var M, X;
+    let h = `type=${encodeURIComponent(p)}`;
+    l != null && (h += `&limit=${encodeURIComponent(l)}`), A != null && (h += `&before=${encodeURIComponent(A)}`), F != null && (h += `&before_id=${encodeURIComponent(F)}`), E != null && (h += `&origin=${encodeURIComponent(E)}`), _ != null && (h += `&job=${encodeURIComponent(_)}`);
+    const P = await a(e(`/agent-sessions?${h}`), H ? { signal: H } : void 0);
     if (!P.ok) throw new Error(`GET /agent-sessions -> ${P.status}`);
-    const m = await P.json();
-    if (h == null && M == null && k == null && F == null) return Array.isArray(m) ? m : [];
-    const J = (m == null ? void 0 : m.counts) || {}, U = (ie) => typeof ie == "number" ? ie : 0;
+    const f = await P.json();
+    if (l == null && E == null && _ == null && F == null) return Array.isArray(f) ? f : [];
+    const J = (f == null ? void 0 : f.counts) || {}, U = (ie) => typeof ie == "number" ? ie : 0;
     return {
-      sessions: Array.isArray(m == null ? void 0 : m.sessions) ? m.sessions : [],
-      total: typeof (m == null ? void 0 : m.total) == "number" ? m.total : 0,
-      hasMore: !!(m != null && m.has_more),
+      sessions: Array.isArray(f == null ? void 0 : f.sessions) ? f.sessions : [],
+      total: typeof (f == null ? void 0 : f.total) == "number" ? f.total : 0,
+      hasMore: !!(f != null && f.has_more),
       counts: { mine: U(J.mine), automated: U(J.automated), unknown: U(J.unknown), all: U(J.all) },
-      index: { done: U((S = m == null ? void 0 : m.index) == null ? void 0 : S.done), total: U((X = m == null ? void 0 : m.index) == null ? void 0 : X.total) }
+      index: { done: U((M = f == null ? void 0 : f.index) == null ? void 0 : M.done), total: U((X = f == null ? void 0 : f.index) == null ? void 0 : X.total) }
     };
   }
-  async function R(g, { origin: h = "automated", signal: T } = {}) {
-    var H, p;
-    const F = `type=${encodeURIComponent(g)}&origin=${encodeURIComponent(h)}`, M = await c(e(`/agent-sessions/groups?${F}`), T ? { signal: T } : void 0);
-    if (!M.ok) throw new Error(`GET /agent-sessions/groups -> ${M.status}`);
-    const k = await M.json();
+  async function $(p, { origin: l = "automated", signal: A } = {}) {
+    var H, h;
+    const F = `type=${encodeURIComponent(p)}&origin=${encodeURIComponent(l)}`, E = await a(e(`/agent-sessions/groups?${F}`), A ? { signal: A } : void 0);
+    if (!E.ok) throw new Error(`GET /agent-sessions/groups -> ${E.status}`);
+    const _ = await E.json();
     return {
-      groups: Array.isArray(k == null ? void 0 : k.groups) ? k.groups : [],
-      index: { done: ((H = k == null ? void 0 : k.index) == null ? void 0 : H.done) || 0, total: ((p = k == null ? void 0 : k.index) == null ? void 0 : p.total) || 0 }
+      groups: Array.isArray(_ == null ? void 0 : _.groups) ? _.groups : [],
+      index: { done: ((H = _ == null ? void 0 : _.index) == null ? void 0 : H.done) || 0, total: ((h = _ == null ? void 0 : _.index) == null ? void 0 : h.total) || 0 }
     };
   }
-  async function d(g, h, { restore: T = !1 } = {}) {
-    const F = `type=${encodeURIComponent(g)}${T ? "&restore=1" : ""}`, M = await c(e(`/agent-sessions/${encodeURIComponent(h)}?${F}`), {
+  async function m(p, l, { restore: A = !1 } = {}) {
+    const F = `type=${encodeURIComponent(p)}${A ? "&restore=1" : ""}`, E = await a(e(`/agent-sessions/${encodeURIComponent(l)}?${F}`), {
       method: "DELETE"
     });
-    if (!M.ok) throw new Error(`DELETE /agent-sessions/${h} -> ${M.status}`);
-    return M.json();
+    if (!E.ok) throw new Error(`DELETE /agent-sessions/${l} -> ${E.status}`);
+    return E.json();
   }
-  return { listClis: y, buildCommand: j, listSessions: E, listGroups: R, hideSession: d };
+  return { listClis: b, buildCommand: O, listSessions: k, listGroups: $, hideSession: m };
+}
+function Le(e, a, b) {
+  const O = Array.isArray(e == null ? void 0 : e.sessions) ? e.sessions : [], k = a || [];
+  if (!O.length || !k.length || !b)
+    return { sessions: k, hasMore: !!b };
+  const $ = k[k.length - 1], m = new Set(k.map((l) => l.session_id)), p = O.filter((l) => !m.has(l.session_id) && (l.updated_at < $.updated_at || l.updated_at === $.updated_at && l.session_id < $.session_id));
+  return { sessions: [...k, ...p], hasMore: p.length ? !!e.hasMore : !0 };
 }
 const he = {
   type: "antigravity",
@@ -130,59 +137,59 @@ const he = {
   he,
   ge
 ], _e = new Map(Ne.map((e) => [e.type, e]));
-function se(e) {
+function re(e) {
   return _e.get(e) || null;
 }
 function Ce(e = []) {
-  const c = (e || []).filter((y) => y && y.type && y.type !== "terminal").map((y) => {
-    const j = _e.get(y.type);
-    return j ? { ...j, ...y } : y;
+  const a = (e || []).filter((b) => b && b.type && b.type !== "terminal").map((b) => {
+    const O = _e.get(b.type);
+    return O ? { ...O, ...b } : b;
   });
-  for (const y of [he, ge])
-    c.some((j) => j.type === y.type) || c.push({ ...y });
-  return c;
+  for (const b of [he, ge])
+    a.some((O) => O.type === b.type) || a.push({ ...b });
+  return a;
 }
-function Le(e) {
+function Fe(e) {
   if (e === "gemini") return !0;
-  const c = se(e);
-  return !!(c && c.supportsInsecure && c.insecureFlag);
+  const a = re(e);
+  return !!(a && a.supportsInsecure && a.insecureFlag);
 }
-function Fe(e, c = !1) {
-  return c ? "Insecure mode ON — click to disable" : e === "codex" ? "Click to enable insecure mode (--dangerously-bypass-approvals-and-sandbox)" : e === "gemini" ? "Click to enable insecure mode (--yolo — auto-approve all tools)" : e === "cursor" ? "Click to enable insecure mode (--approve-mcps --yolo)" : e === "copilot" ? "Click to enable insecure mode (--allow-all)" : e === "antigravity" ? "Click to enable insecure mode (--dangerously-skip-permissions)" : e === "opencode" ? "Click to enable insecure mode (--auto — auto-approve permissions not explicitly denied)" : "Click to enable insecure mode (skip all permission checks)";
+function Pe(e, a = !1) {
+  return a ? "Insecure mode ON — click to disable" : e === "codex" ? "Click to enable insecure mode (--dangerously-bypass-approvals-and-sandbox)" : e === "gemini" ? "Click to enable insecure mode (--yolo — auto-approve all tools)" : e === "cursor" ? "Click to enable insecure mode (--approve-mcps --yolo)" : e === "copilot" ? "Click to enable insecure mode (--allow-all)" : e === "antigravity" ? "Click to enable insecure mode (--dangerously-skip-permissions)" : e === "opencode" ? "Click to enable insecure mode (--auto — auto-approve permissions not explicitly denied)" : "Click to enable insecure mode (skip all permission checks)";
 }
 function ke() {
   return typeof crypto < "u" && typeof crypto.randomUUID == "function" ? crypto.randomUUID() : `sess-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
-function pe(e, c = null, y = !1, j = null, E = null, R = null) {
+function pe(e, a = null, b = !1, O = null, k = null, $ = null) {
   if (e === "gemini") {
-    let h = "gemini";
-    if (c)
-      h += ` --resume ${c}`;
+    let l = "gemini";
+    if (a)
+      l += ` --resume ${a}`;
     else {
-      const T = E || ke();
-      h += ` --session-id ${T}`;
+      const A = k || ke();
+      l += ` --session-id ${A}`;
     }
-    return y && (h += " --yolo"), h;
+    return b && (l += " --yolo"), l;
   }
-  const d = se(e);
-  if (!d)
-    return R || e;
-  let g = R || d.command;
-  if (c)
-    d.resumeSubcommand ? g += ` ${d.resumeSubcommand} ${c}` : d.resumeFlag && (g += ` ${d.resumeFlag} ${c}`);
-  else if (d.supportsSessionId) {
-    const h = E || ke();
-    g += ` --session-id ${h}`;
+  const m = re(e);
+  if (!m)
+    return $ || e;
+  let p = $ || m.command;
+  if (a)
+    m.resumeSubcommand ? p += ` ${m.resumeSubcommand} ${a}` : m.resumeFlag && (p += ` ${m.resumeFlag} ${a}`);
+  else if (m.supportsSessionId) {
+    const l = k || ke();
+    p += ` --session-id ${l}`;
   }
-  return y && d.insecureFlag && (g += ` ${d.insecureFlag}`), g;
+  return b && m.insecureFlag && (p += ` ${m.insecureFlag}`), p;
 }
-const Pe = "code-agent-clis", fe = /* @__PURE__ */ new Set(["claude", "codex", "copilot", "cursor", "antigravity", "opencode"]), Ue = 50;
-function Be(e) {
-  const c = je({
+const Ue = "code-agent-clis", fe = /* @__PURE__ */ new Set(["claude", "codex", "copilot", "cursor", "antigravity", "opencode"]), Be = 50;
+function Ge(e) {
+  const a = je({
     apiUrl: e.app.apiUrl,
     fetchImpl: e.sdk.api.fetch
   });
-  function y() {
+  function b() {
     return typeof window < "u" && window.__awTerminal ? window.__awTerminal : {
       async createTerminal(t) {
         return (await e.sdk.api.fetch("/api/terminals", {
@@ -191,11 +198,11 @@ function Be(e) {
           body: JSON.stringify(t || {})
         })).json();
       },
-      async restartTerminal(t, s) {
+      async restartTerminal(t, r) {
         return (await e.sdk.api.fetch(`/api/terminals/${encodeURIComponent(t)}/restart`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(s || {})
+          body: JSON.stringify(r || {})
         })).json();
       },
       openTerminal(t) {
@@ -203,43 +210,43 @@ function Be(e) {
       }
     };
   }
-  async function j(t, s = null, o = null, a = {}) {
-    var x;
-    const r = (a.aiAgents || []).find((W) => W.type === t) || se(t) || (t === "antigravity" ? { label: "Antigravity", command: "agy" } : null), v = (r == null ? void 0 : r.label) || t, N = typeof crypto < "u" && crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
-    let u, _;
-    if (s)
-      u = o ? o.length > 60 ? o.slice(0, 57) + "…" : o : v, _ = pe(t, s, !!a.isInsecure, u, null, r == null ? void 0 : r.command);
+  async function O(t, r = null, o = null, c = {}) {
+    var w;
+    const s = (c.aiAgents || []).find((W) => W.type === t) || re(t) || (t === "antigravity" ? { label: "Antigravity", command: "agy" } : null), C = (s == null ? void 0 : s.label) || t, S = typeof crypto < "u" && crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
+    let u, y;
+    if (r)
+      u = o ? o.length > 60 ? o.slice(0, 57) + "…" : o : C, y = pe(t, r, !!c.isInsecure, u, null, s == null ? void 0 : s.command);
     else {
-      u = `${v} - ${N.slice(-4)}`;
-      const W = a.isInsecure !== void 0 ? !!a.isInsecure : !!((x = se(t)) != null && x.defaultInsecureOnCreate);
-      _ = pe(t, null, W, u, N, r == null ? void 0 : r.command);
+      u = `${C} - ${S.slice(-4)}`;
+      const W = c.isInsecure !== void 0 ? !!c.isInsecure : !!((w = re(t)) != null && w.defaultInsecureOnCreate);
+      y = pe(t, null, W, u, S, s == null ? void 0 : s.command);
     }
-    const O = y(), B = await O.createTerminal({ name: u, command: _, type: t });
-    return B != null && B.id && a.openWindow !== !1 && O.openTerminal(B.id), { ...B, name: u, command: _, agentSessionId: s || N };
+    const T = b(), B = await T.createTerminal({ name: u, command: y, type: t });
+    return B != null && B.id && c.openWindow !== !1 && T.openTerminal(B.id), { ...B, name: u, command: y, agentSessionId: r || S };
   }
   if (typeof window < "u") {
     const t = {
-      slug: Pe,
+      slug: Ue,
       clis: Ne,
       antigravityAgent: he,
       opencodeAgent: ge,
-      getCli: se,
+      getCli: re,
       withManagedAgentClis: Ce,
-      supportsInsecureMode: Le,
-      getInsecureTooltip: Fe,
+      supportsInsecureMode: Fe,
+      getInsecureTooltip: Pe,
       buildAgentCommand: pe,
-      launchAgentTerminal: j,
-      listClis: c.listClis,
-      buildCommandRemote: c.buildCommand,
-      listSessions: c.listSessions,
-      listGroups: c.listGroups,
-      hideSession: c.hideSession
+      launchAgentTerminal: O,
+      listClis: a.listClis,
+      buildCommandRemote: a.buildCommand,
+      listSessions: a.listSessions,
+      listGroups: a.listGroups,
+      hideSession: a.hideSession
     };
     window.__awCodeAgentClis = t, window.dispatchEvent(new CustomEvent("aw-code-agent-clis-ready", { detail: t })), typeof e.onDispose == "function" && e.onDispose(() => {
       window.__awCodeAgentClis === t && delete window.__awCodeAgentClis;
     });
   }
-  const { useState: E, useRef: R, useCallback: d, useEffect: g } = e.React, { createPortal: h } = e.ReactDOM, T = {
+  const { useState: k, useRef: $, useCallback: m, useEffect: p } = e.React, { createPortal: l } = e.ReactDOM, A = {
     bolt: (t) => /* @__PURE__ */ e.h("svg", { className: "w-3 h-3 shrink-0", viewBox: "0 0 24 24", fill: "currentColor", style: { color: t } }, /* @__PURE__ */ e.h("path", { d: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 15v-4H7l5-8v4h4l-5 8z" })),
     copilot: (t) => /* @__PURE__ */ e.h("svg", { className: "w-3 h-3 shrink-0", viewBox: "0 0 24 24", fill: "currentColor", style: { color: t } }, /* @__PURE__ */ e.h("path", { d: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z" })),
     cursor: (t) => /* @__PURE__ */ e.h("svg", { className: "w-3 h-3 shrink-0", viewBox: "0 0 24 24", fill: "currentColor", style: { color: t } }, /* @__PURE__ */ e.h("path", { d: "M4 0l16 12.279-6.985 1.205 2.854 10.516L4 0z" })),
@@ -247,29 +254,29 @@ function Be(e) {
     opencode: (t) => /* @__PURE__ */ e.h("svg", { className: "w-3 h-3 shrink-0", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", style: { color: t } }, /* @__PURE__ */ e.h("path", { d: "M8 7l-5 5 5 5" }), /* @__PURE__ */ e.h("path", { d: "M16 7l5 5-5 5" })),
     antigravity: () => /* @__PURE__ */ e.h("svg", { className: "w-3 h-3 shrink-0", viewBox: "0 0 24 24", fill: "none", "aria-hidden": "true" }, /* @__PURE__ */ e.h("path", { d: "M12 2.5c.7 5.3 4.2 8.8 9.5 9.5-5.3.7-8.8 4.2-9.5 9.5-.7-5.3-4.2-8.8-9.5-9.5 5.3-.7 8.8-4.2 9.5-9.5Z", fill: "#4285F4" }), /* @__PURE__ */ e.h("path", { d: "M12 2.5c.7 5.3 4.2 8.8 9.5 9.5H12V2.5Z", fill: "#34A853" }), /* @__PURE__ */ e.h("path", { d: "M12 12h9.5c-5.3.7-8.8 4.2-9.5 9.5V12Z", fill: "#FBBC04" }), /* @__PURE__ */ e.h("path", { d: "M2.5 12H12v9.5c-.7-5.3-4.2-8.8-9.5-9.5Z", fill: "#EA4335" }))
   };
-  function F({ iconName: t, color: s }) {
-    const o = T[t];
-    return o ? o(s) : /* @__PURE__ */ e.h(
+  function F({ iconName: t, color: r }) {
+    const o = A[t];
+    return o ? o(r) : /* @__PURE__ */ e.h(
       "span",
       {
         className: "w-3 h-3 shrink-0 rounded-sm text-[8px] font-bold flex items-center justify-center leading-none",
-        style: { backgroundColor: s || "#888", color: "#fff" }
+        style: { backgroundColor: r || "#888", color: "#fff" }
       },
       (t || "?")[0].toUpperCase()
     );
   }
-  const M = 8e3, k = 4e3, H = [["mine", "Mine"], ["automated", "Automated"], ["all", "All"]], p = { entries: {}, meta: {}, version: 0, listeners: /* @__PURE__ */ new Set() }, P = () => {
-    p.version += 1, p.listeners.forEach((t) => t());
-  }, m = (t, s, o) => `${t}|${s}|${o ?? ""}`, Q = (t) => p.entries[t] || (p.entries[t] = { status: "idle", error: null, at: 0, inflight: !1 });
+  const E = 8e3, _ = 4e3, H = [["mine", "Mine"], ["automated", "Automated"], ["all", "All"]], h = { entries: {}, meta: {}, version: 0, listeners: /* @__PURE__ */ new Set() }, P = () => {
+    h.version += 1, h.listeners.forEach((t) => t());
+  }, f = (t, r, o) => `${t}|${r}|${o ?? ""}`, Q = (t) => h.entries[t] || (h.entries[t] = { status: "idle", error: null, at: 0, inflight: !1 });
   function J(t) {
-    const s = typeof AbortController < "u" ? new AbortController() : null;
+    const r = typeof AbortController < "u" ? new AbortController() : null;
     let o;
-    const a = new Promise((b, r) => {
+    const c = new Promise((v, s) => {
       o = setTimeout(() => {
-        s == null || s.abort(), r(new Error("Timed out"));
-      }, M);
+        r == null || r.abort(), s(new Error("Timed out"));
+      }, E);
     });
-    return Promise.race([t(s == null ? void 0 : s.signal), a]).finally(() => clearTimeout(o));
+    return Promise.race([t(r == null ? void 0 : r.signal), c]).finally(() => clearTimeout(o));
   }
   async function U(t) {
     try {
@@ -278,155 +285,157 @@ function Be(e) {
       return J(t);
     }
   }
-  async function S(t, s, o, { more: a = !1, force: b = !1 } = {}) {
-    var N;
-    const r = Q(m(t, s, o));
-    if (r.inflight || !a && !b && r.status === "ok" && Date.now() - r.at < k) return;
-    const v = a && ((N = r.sessions) != null && N.length) ? r.sessions[r.sessions.length - 1] : null;
-    r.inflight = !0, r.status = r.sessions ? "refreshing" : "loading", r.error = null, P();
+  async function M(t, r, o, { more: c = !1, force: v = !1 } = {}) {
+    var S;
+    const s = Q(f(t, r, o));
+    if (s.inflight || !c && !v && s.status === "ok" && Date.now() - s.at < _) return;
+    const C = c && ((S = s.sessions) != null && S.length) ? s.sessions[s.sessions.length - 1] : null;
+    s.inflight = !0, s.status = s.sessions ? "refreshing" : "loading", s.error = null, P();
     try {
-      const u = await U((_) => c.listSessions(t, {
-        limit: Ue,
-        origin: s,
+      const u = await U((y) => a.listSessions(t, {
+        limit: Be,
+        origin: r,
         job: o,
-        signal: _,
-        ...v ? { before: v.updated_at, beforeId: v.session_id } : {}
+        signal: y,
+        ...C ? { before: C.updated_at, beforeId: C.session_id } : {}
       }));
-      if (a && r.sessions) {
-        const _ = new Set(r.sessions.map((O) => O.session_id));
-        r.sessions = [...r.sessions, ...u.sessions.filter((O) => !_.has(O.session_id))];
-      } else
-        r.sessions = u.sessions;
-      r.total = u.total, r.hasMore = u.hasMore, r.status = "ok", r.at = Date.now(), p.meta[t] = { counts: u.counts, index: u.index };
+      if (c && s.sessions) {
+        const y = new Set(s.sessions.map((T) => T.session_id));
+        s.sessions = [...s.sessions, ...u.sessions.filter((T) => !y.has(T.session_id))], s.hasMore = u.hasMore;
+      } else {
+        const y = Le(s, u.sessions, u.hasMore);
+        s.sessions = y.sessions, s.hasMore = y.hasMore;
+      }
+      s.total = u.total, s.status = "ok", s.at = Date.now(), h.meta[t] = { counts: u.counts, index: u.index };
     } catch (u) {
-      r.status = "error", r.error = (u == null ? void 0 : u.message) || "Failed to load";
+      s.status = "error", s.error = (u == null ? void 0 : u.message) || "Failed to load";
     } finally {
-      r.inflight = !1, P();
+      s.inflight = !1, P();
     }
   }
-  async function X(t, { force: s = !1 } = {}) {
+  async function X(t, { force: r = !1 } = {}) {
     const o = Q(`${t}|groups`);
-    if (!o.inflight && !(!s && o.status === "ok" && Date.now() - o.at < k)) {
+    if (!o.inflight && !(!r && o.status === "ok" && Date.now() - o.at < _)) {
       o.inflight = !0, o.status = o.groups ? "refreshing" : "loading", o.error = null, P();
       try {
-        const a = await U((b) => c.listGroups(t, { origin: "automated", signal: b }));
-        o.groups = a.groups, o.status = "ok", o.at = Date.now(), p.meta[t] = { ...p.meta[t] || {}, index: a.index };
-      } catch (a) {
-        o.status = "error", o.error = (a == null ? void 0 : a.message) || "Failed to load";
+        const c = await U((v) => a.listGroups(t, { origin: "automated", signal: v }));
+        o.groups = c.groups, o.status = "ok", o.at = Date.now(), h.meta[t] = { ...h.meta[t] || {}, index: c.index };
+      } catch (c) {
+        o.status = "error", o.error = (c == null ? void 0 : c.message) || "Failed to load";
       } finally {
         o.inflight = !1, P();
       }
     }
   }
   function ie(t) {
-    fe.has(t) && S(t, "mine", null);
+    fe.has(t) && M(t, "mine", null);
   }
-  function Se(t, s) {
-    Object.keys(p.entries).forEach((a) => {
-      const b = p.entries[a];
-      if (!a.startsWith(`${t}|`) || !b.sessions) return;
-      const r = b.sessions.length;
-      b.sessions = b.sessions.filter((v) => v.session_id !== s), b.sessions.length !== r && (b.total = Math.max(0, (b.total || 0) - 1)), b.at = 0;
+  function Se(t, r) {
+    Object.keys(h.entries).forEach((c) => {
+      const v = h.entries[c];
+      if (!c.startsWith(`${t}|`) || !v.sessions) return;
+      const s = v.sessions.length;
+      v.sessions = v.sessions.filter((C) => C.session_id !== r), v.sessions.length !== s && (v.total = Math.max(0, (v.total || 0) - 1)), v.at = 0;
     });
-    const o = p.meta[t];
-    o != null && o.counts && (o.counts = Object.fromEntries(Object.entries(o.counts).map(([a, b]) => [a, a === "unknown" ? b : Math.max(0, b - 1)]))), P();
+    const o = h.meta[t];
+    o != null && o.counts && (o.counts = Object.fromEntries(Object.entries(o.counts).map(([c, v]) => [c, c === "unknown" ? v : Math.max(0, v - 1)]))), P();
   }
   function $e() {
-    const [, t] = E(0);
-    g(() => {
-      const s = () => t((o) => o + 1);
-      return p.listeners.add(s), () => p.listeners.delete(s);
+    const [, t] = k(0);
+    p(() => {
+      const r = () => t((o) => o + 1);
+      return h.listeners.add(r), () => h.listeners.delete(r);
     }, []);
   }
   const K = (t) => typeof t == "number" ? t.toLocaleString() : "…";
   function ce() {
     return /* @__PURE__ */ e.h("div", { "aria-busy": "true", "aria-label": "Loading sessions" }, [0, 1, 2, 3, 4].map((t) => /* @__PURE__ */ e.h("div", { key: t, className: "px-3 py-2 border-b border-[var(--color-border)] animate-pulse" }, /* @__PURE__ */ e.h("div", { className: "h-3 rounded bg-white/10", style: { width: `${70 - t * 8}%` } }), /* @__PURE__ */ e.h("div", { className: "h-2 rounded bg-white/5 mt-1.5", style: { width: "45%" } }))));
   }
-  function ee({ message: t, onRetry: s }) {
+  function ee({ message: t, onRetry: r }) {
     return /* @__PURE__ */ e.h("div", { className: "px-3 py-3 text-xs flex items-center gap-2 min-w-0" }, /* @__PURE__ */ e.h("span", { className: "text-[var(--color-danger)] truncate min-w-0 flex-1" }, "Couldn't load sessions (", t, ")"), /* @__PURE__ */ e.h(
       "button",
       {
         onClick: (o) => {
-          o.stopPropagation(), s();
+          o.stopPropagation(), r();
         },
         className: "shrink-0 px-2 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-accent)] hover:bg-white/5"
       },
       "Retry"
     ));
   }
-  function Ie({
+  function Me({
     launcher: t,
-    runningAgentSessionMap: s,
+    runningAgentSessionMap: r,
     liveAgentSessions: o,
-    onLaunch: a,
-    onResume: b,
-    onOpenRunningAgentSession: r,
-    onFlyoutEnter: v,
-    onFlyoutLeave: N
+    onLaunch: c,
+    onResume: v,
+    onOpenRunningAgentSession: s,
+    onFlyoutEnter: C,
+    onFlyoutLeave: S
   }) {
     $e();
-    const [u, _] = E(!1), [O, B] = E({ top: 0, left: 0, width: 320 }), [x, W] = E("mine"), [V, te] = E({}), ae = R(null), ne = R(null), Z = R(!1), l = t.key, f = fe.has(l), $ = d(() => {
-      Z.current || (Z.current = !0, v == null || v());
-    }, [v]), A = d(() => {
-      Z.current && (Z.current = !1, N == null || N());
-    }, [N]), G = d(() => {
+    const [u, y] = k(!1), [T, B] = k({ top: 0, left: 0, width: 320 }), [w, W] = k("mine"), [V, te] = k({}), ae = $(null), ne = $(null), Z = $(!1), d = t.key, g = fe.has(d), I = m(() => {
+      Z.current || (Z.current = !0, C == null || C());
+    }, [C]), j = m(() => {
+      Z.current && (Z.current = !1, S == null || S());
+    }, [S]), G = m(() => {
       clearTimeout(ne.current);
-    }, []), xe = d(() => {
+    }, []), we = m(() => {
       G(), ne.current = setTimeout(() => {
-        _(!1), A();
+        y(!1), j();
       }, 150);
-    }, [G, A]);
-    g(() => () => {
-      clearTimeout(ne.current), A();
-    }, [A]);
-    const le = d(() => {
-      G(), _(!1), A();
-    }, [G, A]), ue = d((n) => {
-      x === "automated" ? (X(l, { force: n }), Object.keys(V).forEach((i) => {
-        V[i] && S(l, "automated", i, { force: n });
-      })) : S(l, x, null, { force: n });
-    }, [l, x, V]), Oe = d(() => {
+    }, [G, j]);
+    p(() => () => {
+      clearTimeout(ne.current), j();
+    }, [j]);
+    const le = m(() => {
+      G(), y(!1), j();
+    }, [G, j]), ue = m((n) => {
+      w === "automated" ? (X(d, { force: n }), Object.keys(V).forEach((i) => {
+        V[i] && M(d, "automated", i, { force: n });
+      })) : M(d, w, null, { force: n });
+    }, [d, w, V]), Re = m(() => {
       var i;
-      if (!f) return;
+      if (!g) return;
       G();
       const n = (i = ae.current) == null ? void 0 : i.getBoundingClientRect();
       if (n) {
-        const w = typeof window < "u" ? window.innerWidth : 1024, C = Math.max(200, Math.min(320, w - 16)), L = Math.max(8, Math.min(n.right + 4, w - C - 8));
-        B({ top: n.top, left: L, width: C });
+        const x = typeof window < "u" ? window.innerWidth : 1024, N = Math.max(200, Math.min(320, x - 16)), L = Math.max(8, Math.min(n.right + 4, x - N - 8));
+        B({ top: n.top, left: L, width: N });
       }
-      u || (W("mine"), te({})), _(!0), $(), S(l, "mine", null);
-    }, [f, G, $, u, l]);
-    g(() => {
+      u || (W("mine"), te({})), y(!0), I(), M(d, "mine", null);
+    }, [g, G, I, u, d]);
+    p(() => {
       u && ue(!1);
-    }, [u, x]);
-    const D = p.meta[l], oe = !!D && D.index.total > 0 && D.index.done < D.index.total;
-    g(() => {
-      if (!u || !oe) return;
+    }, [u, w]);
+    const D = h.meta[d], se = !!D && D.index.total > 0 && D.index.done < D.index.total;
+    p(() => {
+      if (!u || !se) return;
       const n = setInterval(() => ue(!0), 2500);
       return () => clearInterval(n);
-    }, [u, oe, ue]);
-    const I = x === "automated" ? null : Q(m(l, x, null)), Ee = Q(`${l}|groups`), Re = d((n) => {
-      if (!I || !I.hasMore || I.inflight) return;
+    }, [u, se, ue]);
+    const R = w === "automated" ? null : Q(f(d, w, null)), Oe = Q(`${d}|groups`), Ee = m((n) => {
+      if (!R || !R.hasMore || R.inflight) return;
       const i = n.currentTarget;
-      i.scrollHeight - i.scrollTop - i.clientHeight < 120 && S(l, x, null, { more: !0 });
-    }, [I, l, x]), we = (n) => [...n].sort((i, w) => {
-      const C = !!s[`${l}:${i.session_id}`], L = !!s[`${l}:${w.session_id}`];
-      if (C !== L) return C ? -1 : 1;
-      const q = (i.updated_at || i.created_at || 0) * 1e3, Y = (w.updated_at || w.created_at || 0) * 1e3;
-      return q !== Y ? Y - q : (i.name || "(untitled)").toLowerCase().localeCompare((w.name || "(untitled)").toLowerCase());
+      i.scrollHeight - i.scrollTop - i.clientHeight < 120 && M(d, w, null, { more: !0 });
+    }, [R, d, w]), xe = (n) => [...n].sort((i, x) => {
+      const N = !!r[`${d}:${i.session_id}`], L = !!r[`${d}:${x.session_id}`];
+      if (N !== L) return N ? -1 : 1;
+      const q = (i.updated_at || i.created_at || 0) * 1e3, Y = (x.updated_at || x.created_at || 0) * 1e3;
+      return q !== Y ? Y - q : (i.name || "(untitled)").toLowerCase().localeCompare((x.name || "(untitled)").toLowerCase());
     }), be = /* @__PURE__ */ new Set();
-    Object.keys(p.entries).forEach((n) => {
-      n.startsWith(`${l}|`) && (p.entries[n].sessions || []).forEach((i) => be.add(i.session_id));
+    Object.keys(h.entries).forEach((n) => {
+      n.startsWith(`${d}|`) && (h.entries[n].sessions || []).forEach((i) => be.add(i.session_id));
     });
-    const de = x === "automated" ? [] : (o || []).filter(
-      (n) => n.type === l && n.alive && (!n.agent_session_id || !be.has(n.agent_session_id))
+    const de = w === "automated" ? [] : (o || []).filter(
+      (n) => n.type === d && n.alive && (!n.agent_session_id || !be.has(n.agent_session_id))
     ), ve = (n) => {
-      const i = n.session_id ? `${n.session_id.slice(0, 8)}-${n.session_id.slice(9, 13)}…` : "", w = n.name || i || "(untitled)";
-      let C = "";
+      const i = n.session_id ? `${n.session_id.slice(0, 8)}-${n.session_id.slice(9, 13)}…` : "", x = n.name || i || "(untitled)";
+      let N = "";
       const L = n.updated_at ? new Date(n.updated_at * 1e3) : n.created_at ? new Date(n.created_at * 1e3) : null;
-      L && !isNaN(L) && (C = `${L.toLocaleDateString()} ${L.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
-      const q = [i, C].filter(Boolean).join(" · "), Y = s[`${l}:${n.session_id}`], Ae = (me) => {
-        me.stopPropagation(), Se(l, n.session_id), c.hideSession(l, n.session_id).catch(() => {
+      L && !isNaN(L) && (N = `${L.toLocaleDateString()} ${L.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+      const q = [i, N].filter(Boolean).join(" · "), Y = r[`${d}:${n.session_id}`], Ae = (me) => {
+        me.stopPropagation(), Se(d, n.session_id), a.hideSession(d, n.session_id).catch(() => {
         });
       };
       return /* @__PURE__ */ e.h(
@@ -439,12 +448,12 @@ function Be(e) {
           "button",
           {
             onClick: (me) => {
-              me.stopPropagation(), le(), Y ? r(Y) : b(l, n.session_id, w);
+              me.stopPropagation(), le(), Y ? s(Y) : v(d, n.session_id, x);
             },
             className: "w-full min-w-0 text-left px-3 py-2 pr-9",
-            title: `${Y ? "Open" : "Resume"} "${w}" (${n.session_id})`
+            title: `${Y ? "Open" : "Resume"} "${x}" (${n.session_id})`
           },
-          /* @__PURE__ */ e.h("div", { className: "text-xs font-medium text-[var(--color-text-primary)] truncate flex items-center gap-2 min-w-0" }, Y && /* @__PURE__ */ e.h("span", { className: "w-2 h-2 rounded-full bg-emerald-400 shrink-0" }), /* @__PURE__ */ e.h("span", { className: "truncate min-w-0" }, w)),
+          /* @__PURE__ */ e.h("div", { className: "text-xs font-medium text-[var(--color-text-primary)] truncate flex items-center gap-2 min-w-0" }, Y && /* @__PURE__ */ e.h("span", { className: "w-2 h-2 rounded-full bg-emerald-400 shrink-0" }), /* @__PURE__ */ e.h("span", { className: "truncate min-w-0" }, x)),
           /* @__PURE__ */ e.h("div", { className: "text-[10px] text-[var(--color-text-muted)] mt-0.5 truncate" }, q)
         ),
         /* @__PURE__ */ e.h(
@@ -458,67 +467,67 @@ function Be(e) {
         )
       );
     }, ye = (n, i) => {
-      var w;
+      var x;
       return n.hasMore && /* @__PURE__ */ e.h(
         "button",
         {
-          onClick: (C) => {
-            C.stopPropagation(), i();
+          onClick: (N) => {
+            N.stopPropagation(), i();
           },
           disabled: n.inflight,
           className: "w-full text-left px-3 py-2 text-xs text-[var(--color-text-muted)] hover:bg-white/5 disabled:opacity-60"
         },
-        n.inflight ? "Loading…" : `Load more (${Math.max(0, (n.total || 0) - (((w = n.sessions) == null ? void 0 : w.length) || 0))} remaining)`
+        n.inflight ? "Loading…" : `Load more (${Math.max(0, (n.total || 0) - (((x = n.sessions) == null ? void 0 : x.length) || 0))} remaining)`
       );
     };
     let z;
-    if (x === "automated") {
-      const n = Ee;
-      !n.groups && n.status === "error" ? z = /* @__PURE__ */ e.h(ee, { message: n.error, onRetry: () => X(l, { force: !0 }) }) : n.groups ? n.groups.length === 0 ? z = /* @__PURE__ */ e.h("div", { className: "px-3 py-3 text-xs text-[var(--color-text-muted)]" }, oe ? "Still indexing sessions…" : "No automated sessions.") : z = /* @__PURE__ */ e.h(e.React.Fragment, null, n.status === "error" && /* @__PURE__ */ e.h(ee, { message: n.error, onRetry: () => X(l, { force: !0 }) }), n.groups.map((i) => {
-        const w = !!V[i.job], C = w ? Q(m(l, "automated", i.job)) : null;
+    if (w === "automated") {
+      const n = Oe;
+      !n.groups && n.status === "error" ? z = /* @__PURE__ */ e.h(ee, { message: n.error, onRetry: () => X(d, { force: !0 }) }) : n.groups ? n.groups.length === 0 ? z = /* @__PURE__ */ e.h("div", { className: "px-3 py-3 text-xs text-[var(--color-text-muted)]" }, se ? "Still indexing sessions…" : "No automated sessions.") : z = /* @__PURE__ */ e.h(e.React.Fragment, null, n.status === "error" && /* @__PURE__ */ e.h(ee, { message: n.error, onRetry: () => X(d, { force: !0 }) }), n.groups.map((i) => {
+        const x = !!V[i.job], N = x ? Q(f(d, "automated", i.job)) : null;
         return /* @__PURE__ */ e.h("div", { key: i.job, className: "border-b border-[var(--color-border)] last:border-0 min-w-0" }, /* @__PURE__ */ e.h(
           "button",
           {
             onClick: (L) => {
-              L.stopPropagation(), te((q) => ({ ...q, [i.job]: !q[i.job] })), w || S(l, "automated", i.job, { force: !0 });
+              L.stopPropagation(), te((q) => ({ ...q, [i.job]: !q[i.job] })), x || M(d, "automated", i.job, { force: !0 });
             },
-            "aria-expanded": w,
+            "aria-expanded": x,
             className: "w-full min-w-0 text-left px-3 py-2 text-xs flex items-center gap-2 hover:bg-white/5"
           },
-          /* @__PURE__ */ e.h("span", { className: "text-[var(--color-text-muted)] shrink-0" }, w ? "▾" : "▸"),
+          /* @__PURE__ */ e.h("span", { className: "text-[var(--color-text-muted)] shrink-0" }, x ? "▾" : "▸"),
           /* @__PURE__ */ e.h("span", { className: "truncate min-w-0 flex-1 text-[var(--color-text-primary)]" }, i.job),
           /* @__PURE__ */ e.h("span", { className: "shrink-0 text-[10px] text-[var(--color-text-muted)]" }, K(i.count))
-        ), w && C && /* @__PURE__ */ e.h("div", { className: "pl-3 min-w-0" }, !C.sessions && C.status === "error" ? /* @__PURE__ */ e.h(ee, { message: C.error, onRetry: () => S(l, "automated", i.job, { force: !0 }) }) : C.sessions ? /* @__PURE__ */ e.h(e.React.Fragment, null, we(C.sessions).map(ve), ye(C, () => S(l, "automated", i.job, { more: !0 }))) : /* @__PURE__ */ e.h(ce, null)));
+        ), x && N && /* @__PURE__ */ e.h("div", { className: "pl-3 min-w-0" }, !N.sessions && N.status === "error" ? /* @__PURE__ */ e.h(ee, { message: N.error, onRetry: () => M(d, "automated", i.job, { force: !0 }) }) : N.sessions ? /* @__PURE__ */ e.h(e.React.Fragment, null, xe(N.sessions).map(ve), ye(N, () => M(d, "automated", i.job, { more: !0 }))) : /* @__PURE__ */ e.h(ce, null)));
       })) : z = /* @__PURE__ */ e.h(ce, null);
-    } else !I.sessions && I.status === "error" ? z = /* @__PURE__ */ e.h(ee, { message: I.error, onRetry: () => S(l, x, null, { force: !0 }) }) : I.sessions ? z = /* @__PURE__ */ e.h(e.React.Fragment, null, I.status === "error" && /* @__PURE__ */ e.h(ee, { message: I.error, onRetry: () => S(l, x, null, { force: !0 }) }), I.sessions.length === 0 && de.length === 0 && I.status !== "error" && /* @__PURE__ */ e.h("div", { className: "px-3 py-3 text-xs text-[var(--color-text-muted)]" }, oe ? "Still indexing sessions…" : x === "mine" ? "No sessions started from here yet." : "No previous sessions for this project."), we(I.sessions).map(ve), ye(I, () => S(l, x, null, { more: !0 }))) : z = de.length ? null : /* @__PURE__ */ e.h(ce, null);
-    const re = D == null ? void 0 : D.counts, Te = re ? re[x] : void 0;
+    } else !R.sessions && R.status === "error" ? z = /* @__PURE__ */ e.h(ee, { message: R.error, onRetry: () => M(d, w, null, { force: !0 }) }) : R.sessions ? z = /* @__PURE__ */ e.h(e.React.Fragment, null, R.status === "error" && /* @__PURE__ */ e.h(ee, { message: R.error, onRetry: () => M(d, w, null, { force: !0 }) }), R.sessions.length === 0 && de.length === 0 && R.status !== "error" && /* @__PURE__ */ e.h("div", { className: "px-3 py-3 text-xs text-[var(--color-text-muted)]" }, se ? "Still indexing sessions…" : w === "mine" ? "No sessions started from here yet." : "No previous sessions for this project."), xe(R.sessions).map(ve), ye(R, () => M(d, w, null, { more: !0 }))) : z = de.length ? null : /* @__PURE__ */ e.h(ce, null);
+    const oe = D == null ? void 0 : D.counts, Te = oe ? oe[w] : void 0;
     return /* @__PURE__ */ e.h(e.React.Fragment, null, /* @__PURE__ */ e.h(
       "button",
       {
         ref: ae,
-        onMouseEnter: Oe,
-        onMouseLeave: xe,
+        onMouseEnter: Re,
+        onMouseLeave: we,
         onClick: (n) => {
-          n.stopPropagation(), le(), a();
+          n.stopPropagation(), le(), c();
         },
         className: "w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-white/[0.06] cursor-pointer text-left"
       },
       /* @__PURE__ */ e.h(F, { iconName: t.icon, color: t.color }),
       /* @__PURE__ */ e.h("span", { className: "flex-1 text-[13px] text-[var(--color-text-primary)]" }, t.label),
-      f ? /* @__PURE__ */ e.h("svg", { className: "w-3 h-3 text-[var(--color-text-muted)] opacity-60", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2" }, /* @__PURE__ */ e.h("path", { d: "M9 6l6 6-6 6" })) : /* @__PURE__ */ e.h("svg", { className: "w-3 h-3 text-[var(--color-accent)] opacity-60", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2" }, /* @__PURE__ */ e.h("path", { d: "M12 5v14M5 12h14" }))
-    ), u && f && h(
+      g ? /* @__PURE__ */ e.h("svg", { className: "w-3 h-3 text-[var(--color-text-muted)] opacity-60", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2" }, /* @__PURE__ */ e.h("path", { d: "M9 6l6 6-6 6" })) : /* @__PURE__ */ e.h("svg", { className: "w-3 h-3 text-[var(--color-accent)] opacity-60", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2" }, /* @__PURE__ */ e.h("path", { d: "M12 5v14M5 12h14" }))
+    ), u && g && l(
       /* @__PURE__ */ e.h(
         "div",
         {
           onMouseEnter: G,
-          onMouseLeave: xe,
-          onScroll: Re,
+          onMouseLeave: we,
+          onScroll: Ee,
           className: "fixed bg-[var(--color-bg-secondary)] border border-[var(--color-border)] rounded-lg shadow-2xl shadow-black/60",
           style: {
-            top: Math.max(8, O.top - 5),
-            left: O.left,
+            top: Math.max(8, T.top - 5),
+            left: T.left,
             zIndex: 99999,
-            width: O.width,
+            width: T.width,
             maxWidth: "calc(100vw - 16px)",
             maxHeight: "70vh",
             overflowY: "auto",
@@ -529,7 +538,7 @@ function Be(e) {
           "button",
           {
             onClick: (n) => {
-              n.stopPropagation(), le(), a();
+              n.stopPropagation(), le(), c();
             },
             title: "New session",
             "aria-label": `Start new ${t.label} session`,
@@ -544,17 +553,17 @@ function Be(e) {
           {
             key: n,
             role: "tab",
-            "aria-selected": x === n,
-            onClick: (w) => {
-              w.stopPropagation(), W(n);
+            "aria-selected": w === n,
+            onClick: (x) => {
+              x.stopPropagation(), W(n);
             },
-            className: `flex-1 min-w-0 px-2 py-1.5 truncate ${x === n ? "text-[var(--color-accent)] border-b-2 border-[var(--color-accent)]" : "text-[var(--color-text-muted)] hover:bg-white/5"}`
+            className: `flex-1 min-w-0 px-2 py-1.5 truncate ${w === n ? "text-[var(--color-accent)] border-b-2 border-[var(--color-accent)]" : "text-[var(--color-text-muted)] hover:bg-white/5"}`
           },
           i,
           " ",
-          /* @__PURE__ */ e.h("span", { className: "opacity-70" }, K(re == null ? void 0 : re[n]))
+          /* @__PURE__ */ e.h("span", { className: "opacity-70" }, K(oe == null ? void 0 : oe[n]))
         ))),
-        oe && /* @__PURE__ */ e.h("div", { className: "px-3 py-1 text-[10px] text-[var(--color-text-muted)]" }, "Indexing sessions… ", K(D.index.done), "/", K(D.index.total)),
+        se && /* @__PURE__ */ e.h("div", { className: "px-3 py-1 text-[10px] text-[var(--color-text-muted)]" }, "Indexing sessions… ", K(D.index.done), "/", K(D.index.total)),
         de.map((n) => /* @__PURE__ */ e.h(
           "div",
           {
@@ -565,7 +574,7 @@ function Be(e) {
             "button",
             {
               onClick: (i) => {
-                i.stopPropagation(), le(), r(n.id);
+                i.stopPropagation(), le(), s(n.id);
               },
               className: "w-full min-w-0 text-left px-3 py-2 pr-9",
               title: `Open running session "${n.name}"`
@@ -579,91 +588,91 @@ function Be(e) {
       document.body
     ));
   }
-  function Me({
+  function Ie({
     aiAgents: t,
-    agentSessions: s,
+    agentSessions: r,
     onCreateAgent: o,
-    onToggleAgent: a
+    onToggleAgent: c
   }) {
-    const [b, r] = E(!1), v = R(null), N = R(0), u = R(!1), _ = d(() => {
-      clearTimeout(v.current), v.current = setTimeout(() => {
-        !u.current && N.current === 0 && r(!1);
+    const [v, s] = k(!1), C = $(null), S = $(0), u = $(!1), y = m(() => {
+      clearTimeout(C.current), C.current = setTimeout(() => {
+        !u.current && S.current === 0 && s(!1);
       }, 150);
-    }, []), O = d(() => {
-      u.current = !0, clearTimeout(v.current), r(!0), fe.forEach(ie);
-    }, []), B = d(() => {
-      u.current = !1, _();
-    }, [_]), x = d(() => {
-      N.current += 1, clearTimeout(v.current);
-    }, []), W = d(() => {
-      N.current = Math.max(0, N.current - 1), N.current === 0 && !u.current && _();
-    }, [_]);
-    g(() => () => clearTimeout(v.current), []);
-    const V = (s == null ? void 0 : s.length) || 0, te = d((f, $ = null, A = null) => {
+    }, []), T = m(() => {
+      u.current = !0, clearTimeout(C.current), s(!0), fe.forEach(ie);
+    }, []), B = m(() => {
+      u.current = !1, y();
+    }, [y]), w = m(() => {
+      S.current += 1, clearTimeout(C.current);
+    }, []), W = m(() => {
+      S.current = Math.max(0, S.current - 1), S.current === 0 && !u.current && y();
+    }, [y]);
+    p(() => () => clearTimeout(C.current), []);
+    const V = (r == null ? void 0 : r.length) || 0, te = m((g, I = null, j = null) => {
       if (typeof o == "function") {
-        o(f, $, A);
+        o(g, I, j);
         return;
       }
-      j(f, $, A, { aiAgents: t }).catch(() => {
+      O(g, I, j, { aiAgents: t }).catch(() => {
       });
-    }, [o, t]), ae = d((f) => {
-      if (typeof a == "function") {
-        a(f);
+    }, [o, t]), ae = m((g) => {
+      if (typeof c == "function") {
+        c(g);
         return;
       }
-      y().openTerminal(f);
-    }, [a]), ne = Ce(t || []).map(($) => ({
-      key: $.type,
-      label: $.label || $.type,
-      icon: $.icon,
-      color: $.color,
-      action: () => te($.type)
+      b().openTerminal(g);
+    }, [c]), ne = Ce(t || []).map((I) => ({
+      key: I.type,
+      label: I.label || I.type,
+      icon: I.icon,
+      color: I.color,
+      action: () => te(I.type)
     })), Z = {};
-    (s || []).forEach((f) => {
-      f.type && f.agent_session_id && (Z[`${f.type}:${f.agent_session_id}`] = f.id);
+    (r || []).forEach((g) => {
+      g.type && g.agent_session_id && (Z[`${g.type}:${g.agent_session_id}`] = g.id);
     });
-    const l = {
+    const d = {
       runningAgentSessionMap: Z,
-      liveAgentSessions: s,
-      onOpenRunningAgentSession: (f) => {
-        r(!1), ae(f);
+      liveAgentSessions: r,
+      onOpenRunningAgentSession: (g) => {
+        s(!1), ae(g);
       },
-      onFlyoutEnter: x,
+      onFlyoutEnter: w,
       onFlyoutLeave: W
     };
-    return /* @__PURE__ */ e.h("div", { className: "relative", onMouseEnter: O, onMouseLeave: B }, /* @__PURE__ */ e.h(
+    return /* @__PURE__ */ e.h("div", { className: "relative", onMouseEnter: T, onMouseLeave: B }, /* @__PURE__ */ e.h(
       "button",
       {
-        onClick: () => r((f) => !f),
+        onClick: () => s((g) => !g),
         className: "px-3 py-1 text-xs rounded transition-colors cursor-pointer text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-white/5"
       },
       "Agents",
       V > 0 && /* @__PURE__ */ e.h("span", { className: "ml-1.5 inline-flex items-center justify-center min-w-[16px] h-[16px] rounded-full text-[9px] font-bold px-1 bg-[var(--color-accent)]/20 text-[var(--color-accent)]" }, V)
-    ), b && /* @__PURE__ */ e.h(
+    ), v && /* @__PURE__ */ e.h(
       "div",
       {
         className: "absolute left-0 top-full mt-2 z-50 bg-[var(--color-bg-secondary)] border border-[var(--color-border)] rounded-lg shadow-2xl p-2",
         style: { minWidth: 280, maxWidth: 360 }
       },
-      ne.map((f) => /* @__PURE__ */ e.h(
-        Ie,
+      ne.map((g) => /* @__PURE__ */ e.h(
+        Me,
         {
-          key: f.key,
-          launcher: f,
+          key: g.key,
+          launcher: g,
           onLaunch: () => {
-            r(!1), f.action();
+            s(!1), g.action();
           },
-          onResume: ($, A, G) => {
-            r(!1), te($, A, G);
+          onResume: (I, j, G) => {
+            s(!1), te(I, j, G);
           },
-          ...l
+          ...d
         }
       ))
     ));
   }
-  e.registerSlot("core.nav", Me);
+  e.registerSlot("core.nav", Ie);
 }
 export {
-  Be as default,
-  Be as register
+  Ge as default,
+  Ge as register
 };

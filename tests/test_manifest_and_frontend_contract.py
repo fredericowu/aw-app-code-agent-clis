@@ -91,3 +91,44 @@ def test_frontend_bundle_ships_opencode():
                    'resumeFlag: "--session"'):
         assert needle in bundle, f"{needle!r} missing from the shipped bundle"
     assert "OPENCODE_AGENT" in source  # injected into withManagedAgentClis
+
+
+# --- PR #16 thread r4991130581: indexing poll must not discard paged rows ---
+
+def _merge(old, fresh, has_more):
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        import pytest
+        pytest.skip("node not installed")
+    script = (
+        f"import {{ mergeRevalidated }} from {json.dumps((ROOT / 'ui' / 'src' / 'merge.js').as_uri())};"
+        f"console.log(JSON.stringify(mergeRevalidated({json.dumps(old)}, {json.dumps(fresh)}, {json.dumps(has_more)})));"
+    )
+    out = subprocess.run([node, "--input-type=module", "-e", script],
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def _rows(ids):
+    return [{"session_id": f"s{i:03d}", "updated_at": 1000 - i} for i in ids]
+
+
+def test_revalidation_keeps_rows_the_user_paged_in():
+    old = {"sessions": _rows(range(150)), "hasMore": True}
+    r = _merge(old, _rows(range(50)), True)
+    assert len(r["sessions"]) == 150 and r["hasMore"] is True
+
+
+def test_revalidation_drops_removed_rows_and_picks_up_new_ones():
+    old = {"sessions": _rows(range(100)), "hasMore": True}
+    fresh = [{"session_id": "new", "updated_at": 2000}] + _rows(range(1, 50))  # s000 gone
+    ids = [s["session_id"] for s in _merge(old, fresh, True)["sessions"]]
+    assert ids[0] == "new" and "s000" not in ids and len(ids) == 1 + 49 + 50
+
+
+def test_revalidation_of_a_short_list_just_takes_the_fresh_page():
+    old = {"sessions": _rows(range(150)), "hasMore": True}
+    r = _merge(old, _rows(range(10)), False)
+    assert len(r["sessions"]) == 10 and r["hasMore"] is False
